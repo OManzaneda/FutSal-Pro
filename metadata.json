@@ -1,0 +1,11 @@
+{
+  "name": "Futsal Pro Manager 2",
+  "description": "Gestión integral de partidos de futsal: equipos, historial y marcador en vivo con registro de eventos.",
+  "requestFramePermissions": [
+    "camera",
+    "geolocation"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

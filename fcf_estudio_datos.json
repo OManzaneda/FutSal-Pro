@@ -1,0 +1,202 @@
+{
+  "informacion_consulta": {
+    "fuente_oficial": "Federació Catalana de Futbol (FCF)",
+    "url_acta_oficial": "https://www.fcf.cat/ca/competicio/acta/4234467",
+    "url_club": "https://www.fcf.cat/ca/clubs/15788",
+    "url_categoria_cadet_b": "https://www.fcf.cat/ca/clubs/15788/categories/48441102",
+    "fecha_extraccion": "2026-10-19T19:27:05.588Z",
+    "temporada_oficial_fcf": "2026 / 27",
+    "codigo_acta": "4234467",
+    "jornada": 2
+  },
+  "partido": {
+    "titulo": "ESCOLA FUTBOL SALA RIPOLL, CLUB vs PALAMOS, C.F.S.",
+    "competicion": "LLIGA INFANTIL FUTBOL SALA (Jornada 2)",
+    "fecha": "11.10.2026",
+    "hora": "11:00 H",
+    "pabellon": "PAVELLÓ MPAL. DE L´AVELLANEDA (Ripoll)",
+    "equipo_local": {
+      "nombre": "ESCOLA FUTBOL SALA RIPOLL, CLUB",
+      "codigo_club_fcf": "15788",
+      "codigo_club_real": "42000224",
+      "codigo_equipo_categoria": "48440825",
+      "jugadores_en_acta": [
+        {
+          "id": "58600060",
+          "nombre_completo": "OLIVER GIL, BRIAN",
+          "dorsal": "1",
+          "titular": true,
+          "capitan": false,
+          "portero": true
+        },
+        {
+          "id": "44477733",
+          "nombre_completo": "MINGORANCE SANCHEZ-FORTUN, JORGE",
+          "dorsal": "57",
+          "titular": false,
+          "capitan": false,
+          "portero": false
+        },
+        {
+          "id": "39562882",
+          "nombre_completo": "VALDERRAMA RUIZ, AITOR",
+          "dorsal": "55",
+          "titular": false,
+          "capitan": false,
+          "portero": false
+        },
+        {
+          "id": "49010414",
+          "nombre_completo": "ANGLADA PINO, JORDI",
+          "dorsal": "7",
+          "titular": false,
+          "capitan": false,
+          "portero": false
+        },
+        {
+          "id": "39292080",
+          "nombre_completo": "DARNÉS PADROSA, ALGUER",
+          "dorsal": "47",
+          "titular": false,
+          "capitan": false,
+          "portero": false
+        },
+        {
+          "id": "49009820",
+          "nombre_completo": "BOTELLA MORENO, IAN",
+          "dorsal": "5",
+          "titular": true,
+          "capitan": false,
+          "portero": false
+        },
+        {
+          "id": "49400994",
+          "nombre_completo": "Thiago",
+          "dorsal": "10",
+          "titular": true,
+          "capitan": false,
+          "portero": false
+        },
+        {
+          "id": "55908798",
+          "nombre_completo": "BOUHOU, MOHAMED",
+          "dorsal": "12",
+          "titular": true,
+          "capitan": true,
+          "portero": false
+        },
+        {
+          "id": "57102780",
+          "nombre_completo": "CHAMI HACHAMI, REDA",
+          "dorsal": "11",
+          "titular": true,
+          "capitan": false,
+          "portero": false
+        },
+        {
+          "id": "49594799",
+          "nombre_completo": "ARAN",
+          "dorsal": "20",
+          "titular": false,
+          "capitan": false,
+          "portero": true
+        }
+      ]
+    },
+    "equipo_visitante": {
+      "nombre": "PALAMOS, C.F.S.",
+      "codigo_club_fcf": "9861",
+      "codigo_equipo_categoria": "15542058",
+      "jugadores_en_acta": [
+        {
+          "id": "44477708",
+          "nombre_completo": "GARRIGÓ VIADÉ, SERGI",
+          "dorsal": "59",
+          "titular": true,
+          "capitan": false,
+          "portero": true
+        },
+        {
+          "id": "39292080",
+          "nombre_completo": "DARNÉS PADROSA, ALGUER",
+          "dorsal": "47",
+          "titular": true,
+          "capitan": true,
+          "portero": false
+        },
+        {
+          "id": "52504531",
+          "nombre_completo": "FABREGAS MORENO, NIL",
+          "dorsal": "9",
+          "titular": false,
+          "capitan": false,
+          "portero": false
+        },
+        {
+          "id": "55943444",
+          "nombre_completo": "ORTES LOPEZ, SERGI",
+          "dorsal": "2",
+          "titular": false,
+          "capitan": false,
+          "portero": false
+        },
+        {
+          "id": "39562882",
+          "nombre_completo": "VALDERRAMA RUIZ, AITOR",
+          "dorsal": "55",
+          "titular": true,
+          "capitan": false,
+          "portero": false
+        },
+        {
+          "id": "44477733",
+          "nombre_completo": "MINGORANCE SANCHEZ-FORTUN, JORGE",
+          "dorsal": "57",
+          "titular": true,
+          "capitan": false,
+          "portero": false
+        },
+        {
+          "id": "59106269",
+          "nombre_completo": "BASSOLI GUARDIA, IVAN",
+          "dorsal": "49",
+          "titular": true,
+          "capitan": false,
+          "portero": false
+        },
+        {
+          "id": "39055226",
+          "nombre_completo": "MARTURIÀ VILA, LLUC",
+          "dorsal": "53",
+          "titular": false,
+          "capitan": false,
+          "portero": false
+        },
+        {
+          "id": "47792062",
+          "nombre_completo": "LARUMBE FERNANDEZ, UNAI",
+          "dorsal": "58",
+          "titular": false,
+          "capitan": false,
+          "portero": false
+        },
+        {
+          "id": "59142523",
+          "nombre_completo": "MARTIN PAGES, JAN",
+          "dorsal": "46",
+          "titular": false,
+          "capitan": false,
+          "portero": false
+        }
+      ]
+    }
+  },
+  "analisis_tecnico_fcf": {
+    "diagnostico": "La web oficial de la FCF protege sus rutas API (/api/clubs/* y /api/acta/*) mediante CloudFront WAF devolviendo error 403 a servidores externos. Sin embargo, las rutas web públicas (/ca/competicio/acta/*) son 100% accesibles y contienen las alineaciones y jugadores oficiales embebidos en el payload de renderizado SSR Next.js.",
+    "identificadores_club_ripoll": {
+      "cod_club_fcf": "15788",
+      "codigo_club_real_fcf": "42000224",
+      "temporada": "2026 / 27"
+    }
+  }
+}

@@ -33,23 +33,24 @@ export const mapTacticalPosToRole = (
   const label = (pos.label || '').toUpperCase();
   const y = pos.y !== undefined ? pos.y : 50;
 
-  // 1. Portero check (Label or bottom area y >= 75)
-  if (label === 'GK' || label.includes('PORTER') || y >= 75) {
+  // 1. Explicit GK label check
+  if (label === 'GK' || label.includes('PORTER') || label === 'POR') {
     return 'GK';
   }
 
-  // 2. Explicit label checks
+  // 2. Explicit outfield label checks (must run before coordinate fallback so full-pitch row 5 at y~78% isn't treated as GK)
   if (label.includes('CIERRE') || label.includes('FIXO') || label.includes('DEF') || label === 'CIE') {
     return 'FIXO';
   }
   if (label.includes('PIVOT') || label.includes('PÍVOT') || label.includes('PIVO') || label === 'PIV') {
     return 'PIVO';
   }
-  if (label.includes('ALA') || label.includes('BANDA') || label.includes('MED')) {
+  if (label.includes('ALA') || label.includes('BANDA') || label.includes('MED') || label.includes('ESQUINA') || label.includes('CONECTOR') || label === 'PJ') {
     return 'ALA';
   }
 
   // 3. Coordinate based fallback (futsal pitch y-axis: 0 = opponent goal/attack, 100 = own goal/defense)
+  if (y >= 80) return 'GK';
   if (y <= 28) return 'PIVO';
   if (y >= 54) return 'FIXO';
   return 'ALA';
@@ -1794,6 +1795,113 @@ export function getMatchPlayerNumber(
     return pl?.number;
   }
   return undefined;
+}
+
+export interface PenaltyShooterCandidatesResult {
+  teamId: string;
+  isMyTeam: boolean;
+  onPitchIds: Set<string>;
+  onPitchPlayers: Player[];
+  benchPlayers: Player[];
+  allCandidates: Player[];
+}
+
+/**
+ * Resolves eligible penalty / double-penalty shooter candidates for the receiving side ('A' | 'B').
+ * - For my team: returns active on-pitch players first (marked in onPitchIds) plus eligible bench players,
+ *   including loaned-in players and excluding uncalled/dropped/red-carded players.
+ * - For rival team: rival lineups are not tracked on pitch, so returns all active roster players for that rival team.
+ */
+export function getPenaltyShooterCandidates(
+  match: Match | null | undefined,
+  side: 'A' | 'B' | null | undefined,
+  players: Player[],
+  teams: Team[] = []
+): PenaltyShooterCandidatesResult {
+  if (!match || !side) {
+    return {
+      teamId: '',
+      isMyTeam: false,
+      onPitchIds: new Set<string>(),
+      onPitchPlayers: [],
+      benchPlayers: [],
+      allCandidates: []
+    };
+  }
+
+  const teamId = side === 'A' ? match.teamAId : match.teamBId;
+  const mySide: 'A' | 'B' = match.isMyTeamLocal === false ? 'B' : 'A';
+  const isMyTeam = side === mySide;
+  const removedIds = getMatchUncalledPlayerIds(match, players, teams);
+  const redCardedIds = new Set(
+    (match.events || [])
+      .filter(e => e.type === 'RED_CARD' && e.playerId)
+      .map(e => e.playerId!)
+  );
+
+  const rawLineup = (side === 'A' ? match.lineupA : match.lineupB) || [];
+  const validLineupIds = rawLineup.filter(
+    id => Boolean(id) && id !== 'BENCH' && !id.startsWith('POS_') && !redCardedIds.has(id)
+  );
+  const onPitchIds = new Set<string>(validLineupIds);
+
+  const seen = new Set<string>();
+  const activeTeamPlayers: Player[] = [];
+
+  // Include anyone explicitly on pitch first
+  validLineupIds.forEach(id => {
+    if (seen.has(id)) return;
+    const p = players.find(pl => pl.id === id);
+    if (p && p.status !== 'dropped') {
+      seen.add(id);
+      activeTeamPlayers.push(p);
+    }
+  });
+
+  players.forEach(p => {
+    if (!p || !p.id || seen.has(p.id)) return;
+    if (!teamId || p.status === 'dropped') return;
+    if (removedIds.has(p.id) || redCardedIds.has(p.id)) return;
+    const isLoanedToOther = Boolean(
+      (p.status === 'loan_season' || p.status === 'loan_temporary') &&
+      p.destinationTeamId &&
+      p.destinationTeamId !== teamId
+    );
+    if (isLoanedToOther) return;
+    const belongsToTeam = p.teamId === teamId || p.destinationTeamId === teamId;
+    if (!belongsToTeam) return;
+    seen.add(p.id);
+    activeTeamPlayers.push(p);
+  });
+
+  const sortByDorsal = (a: Player, b: Player) => {
+    const numA = getMatchPlayerNumber(a.id, match, players) ?? a.number ?? 999;
+    const numB = getMatchPlayerNumber(b.id, match, players) ?? b.number ?? 999;
+    return numA - numB;
+  };
+
+  if (isMyTeam) {
+    const onPitchPlayers = activeTeamPlayers.filter(p => onPitchIds.has(p.id)).sort(sortByDorsal);
+    const benchPlayers = activeTeamPlayers.filter(p => !onPitchIds.has(p.id)).sort(sortByDorsal);
+    return {
+      teamId,
+      isMyTeam,
+      onPitchIds,
+      onPitchPlayers,
+      benchPlayers,
+      allCandidates: [...onPitchPlayers, ...benchPlayers]
+    };
+  }
+
+  const rivalSorted = [...activeTeamPlayers].sort(sortByDorsal);
+  return {
+    teamId,
+    isMyTeam,
+    onPitchIds,
+    onPitchPlayers: [],
+    benchPlayers: rivalSorted,
+    allCandidates: rivalSorted
+  };
 }
 
 

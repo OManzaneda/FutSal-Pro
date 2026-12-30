@@ -1,5 +1,4 @@
 import { getAccessToken, clearDriveToken } from '../lib/firebase';
-import { isDevEnvironment } from '../lib/environment';
 
 const DRIVE_API_URL = 'https://www.googleapis.com/drive/v3';
 const DRIVE_UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3';
@@ -25,7 +24,7 @@ export const getOrCreateBackupFolder = async (
     return null;
   }
 
-  const allowCreate = options?.allowCreate ?? !isDevEnvironment();
+  const allowCreate = options?.allowCreate ?? true;
   const folderName = (customFolderName && customFolderName.trim()) || DEFAULT_BACKUP_FOLDER_NAME;
   const escapedFolderName = folderName.replace(/'/g, "\\'");
 
@@ -105,11 +104,6 @@ export const getOrCreateBackupFolder = async (
 };
 
 export const saveAppStateToDrive = async (data: any, customFolderName?: string): Promise<boolean> => {
-  if (isDevEnvironment()) {
-    console.warn('saveAppStateToDrive: Blocked in development environment to protect public backups.');
-    throw new Error('DEV_BACKUP_BLOCKED');
-  }
-
   const token = getAccessToken('drive');
   if (!token) return false;
 
@@ -192,7 +186,7 @@ export const saveAppStateToDrive = async (data: any, customFolderName?: string):
 
     return res.ok;
   } catch (error: any) {
-    if (error.message === 'TOKEN_EXPIRED' || error.message === 'BROWSER_LIMITATION' || error.message === 'DEV_BACKUP_BLOCKED') {
+    if (error.message === 'TOKEN_EXPIRED' || error.message === 'BROWSER_LIMITATION') {
       throw error;
     }
     if (error.message === 'Failed to fetch' || error.message === 'Load failed') {
@@ -213,7 +207,7 @@ export const getLatestBackupFromDrive = async (customFolderName?: string): Promi
   if (!token) return null;
 
   try {
-    const folderId = await getOrCreateBackupFolder(customFolderName, { allowCreate: !isDevEnvironment() });
+    const folderId = await getOrCreateBackupFolder(customFolderName, { allowCreate: true });
     if (!folderId) {
       console.warn('Designated backup folder could not be found or created');
       return null;
@@ -423,7 +417,7 @@ export const listBackupFiles = async (customFolderName?: string): Promise<{ id: 
   if (!token) return [];
 
   try {
-    const folderId = await getOrCreateBackupFolder(customFolderName, { allowCreate: !isDevEnvironment() });
+    const folderId = await getOrCreateBackupFolder(customFolderName, { allowCreate: true });
     if (!folderId) return [];
 
     const res = await fetch(

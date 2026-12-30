@@ -13,10 +13,15 @@ interface ToastProps {
 }
 
 export const Toast: React.FC<ToastProps> = ({ message, type, onClose, duration = 3000 }) => {
+  const onCloseRef = React.useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
-    const timer = setTimeout(onClose, duration);
+    const timer = setTimeout(() => {
+      onCloseRef.current();
+    }, duration);
     return () => clearTimeout(timer);
-  }, [onClose, duration]);
+  }, [message, type, duration]);
 
   return (
     <motion.div

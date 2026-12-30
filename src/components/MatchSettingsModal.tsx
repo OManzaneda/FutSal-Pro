@@ -553,6 +553,7 @@ export const MatchSettingsModal: React.FC<MatchSettingsModalProps> = ({
           isMyTeamLocal: match.isMyTeamLocal,
           scoreA: match.scoreA,
           scoreB: match.scoreB,
+          avatarDisplayMode: match.avatarDisplayMode,
         });
         setLocalTeamAId(match.teamAId);
         setLocalTeamBId(match.teamBId);
@@ -849,33 +850,89 @@ export const MatchSettingsModal: React.FC<MatchSettingsModalProps> = ({
               )}
             </div>
 
-            {/* 2.2 Barra compacta de Fecha y Hora de Partido */}
-            <div className="w-full bg-zinc-900/60 border-b border-white/10 px-3 sm:px-6 py-2.5 shrink-0 z-10 backdrop-blur-md">
-              <div className="grid grid-cols-1 sm:grid-cols-2 divide-y sm:divide-y-0 sm:divide-x divide-white/15 w-full gap-2 sm:gap-0">
+            {/* 2.2 Barra compacta de Fecha y Hora de Partido (siempre 2 columnas) + Selector de nombre en avatar */}
+            <div className="w-full bg-zinc-900/60 border-b border-white/10 px-3 sm:px-6 py-2.5 shrink-0 z-10 backdrop-blur-md space-y-2.5">
+              <div className="grid grid-cols-2 divide-x divide-white/15 w-full">
                 {/* Fecha */}
-                <div className="flex items-center justify-center gap-1.5 min-w-0 px-2">
+                <div className="flex items-center justify-center gap-1 sm:gap-1.5 min-w-0 pr-2">
                   <Calendar className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                  <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider shrink-0">{t('date')}:</span>
+                  <span className="hidden sm:inline text-[10px] font-bold text-zinc-400 uppercase tracking-wider shrink-0">{t('date')}:</span>
                   <input 
                     type="date" 
                     value={updates.date || ''}
                     onChange={(e) => handleUpdate('date', e.target.value)}
-                    className="bg-transparent text-sky-400 font-black text-xs sm:text-sm outline-none cursor-pointer border-0 p-0 focus:ring-0"
+                    aria-label={t('date')}
+                    className="bg-transparent text-sky-400 font-black text-[11px] sm:text-sm outline-none cursor-pointer border-0 p-0 focus:ring-0 min-w-0 max-w-full"
                   />
                 </div>
 
                 {/* Hora Partido (Kickoff oficial) */}
-                <div className="flex items-center justify-center gap-1.5 min-w-0 px-2 pt-1 sm:pt-0">
+                <div className="flex items-center justify-center gap-1 sm:gap-1.5 min-w-0 pl-2">
                   <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider shrink-0">{t('matchTime')}:</span>
+                  <span className="hidden sm:inline text-[10px] font-bold text-zinc-400 uppercase tracking-wider shrink-0">{t('matchTime')}:</span>
                   <input 
                     type="time" 
                     value={updates.time || ''}
                     onChange={(e) => handleUpdate('time', e.target.value)}
-                    className="bg-transparent text-amber-300 font-black text-xs sm:text-sm outline-none cursor-pointer border-0 p-0 focus:ring-0"
+                    aria-label={t('matchTime')}
+                    className="bg-transparent text-amber-300 font-black text-[11px] sm:text-sm outline-none cursor-pointer border-0 p-0 focus:ring-0 min-w-0 max-w-full"
                   />
                 </div>
               </div>
+
+              {/* Selector de visualización de nombre en avatar (por defecto el de la ficha del equipo) */}
+              {(() => {
+                const effectiveAvatarMode = updates.avatarDisplayMode || myTeam?.avatarDisplayMode || 'fullName';
+                const isInheritedFromTeam = !updates.avatarDisplayMode;
+                const modeOptions: Array<{
+                  id: 'firstName' | 'firstSurname' | 'fullName' | 'alias';
+                  shortLabel: string;
+                  fullLabel: string;
+                }> = [
+                  { id: 'firstName', shortLabel: 'Nombre', fullLabel: 'Nombre' },
+                  { id: 'firstSurname', shortLabel: 'Apellido', fullLabel: 'Apellido' },
+                  { id: 'fullName', shortLabel: 'Nombre + Ap.', fullLabel: 'Nombre + Apellido' },
+                  { id: 'alias', shortLabel: 'Apodo', fullLabel: 'Alias / Apodo' },
+                ];
+                return (
+                  <div className="pt-2 border-t border-white/10 space-y-1.5" data-testid="match-avatar-display-selector">
+                    <div className="flex items-center justify-between gap-2 px-0.5">
+                      <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-wider">
+                        Nombre en avatar
+                      </span>
+                      {isInheritedFromTeam && (
+                        <span className="text-[9px] font-bold text-purple-300/80 uppercase tracking-wider">
+                          Por equipo
+                        </span>
+                      )}
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {modeOptions.map(opt => {
+                        const isSelected = effectiveAvatarMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            data-testid={`match-avatar-mode-${opt.id}`}
+                            data-active={isSelected ? 'true' : 'false'}
+                            onClick={() => handleUpdate('avatarDisplayMode', opt.id)}
+                            title={opt.fullLabel}
+                            className={cn(
+                              "py-1.5 px-1 rounded-lg text-[9.5px] sm:text-[11px] font-black uppercase tracking-tight transition-all border cursor-pointer active:scale-95 text-center leading-tight",
+                              isSelected
+                                ? "bg-purple-600 text-white border-purple-400 shadow-sm shadow-purple-500/30"
+                                : "bg-zinc-900/90 text-zinc-400 border-white/10 hover:border-white/25 hover:text-white"
+                            )}
+                          >
+                            <span className="sm:hidden">{opt.shortLabel}</span>
+                            <span className="hidden sm:inline">{opt.fullLabel}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* 2.3 Barra compacta de Partes y Tiempo por parte (Debajo de Fecha y Hora con partición alineada) */}

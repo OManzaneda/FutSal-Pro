@@ -9,7 +9,14 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('fetch', (event) => {
-  const url = new URL(event.request.url);
+  if (event.request.method !== 'GET') return;
+  let url;
+  try {
+    url = new URL(event.request.url);
+  } catch {
+    return;
+  }
+  if (url.origin !== self.location.origin) return;
 
   // Intercept requests to /manifest.json to serve customized manifest
   if (url.pathname === '/manifest.json') {
@@ -19,7 +26,7 @@ self.addEventListener('fetch', (event) => {
         if (cachedManifest) {
           return cachedManifest;
         }
-        return fetch(event.request);
+        return fetch(event.request).catch(() => new Response('', { status: 404 }));
       })
     );
     return;
@@ -33,7 +40,7 @@ self.addEventListener('fetch', (event) => {
         if (cachedIcon) {
           return cachedIcon;
         }
-        return fetch(event.request);
+        return fetch(event.request).catch(() => new Response('', { status: 404 }));
       })
     );
     return;

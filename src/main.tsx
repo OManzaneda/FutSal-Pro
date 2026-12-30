@@ -17,19 +17,6 @@ try {
   localStorage.removeItem('futsal_formations');
 } catch (_) {}
 
-// Google Maps Platform Tier 1 auth & quota listener
-(window as any).gm_authFailure = () => {
-  window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-};
-const origConsoleError = console.error;
-console.error = (...args: unknown[]) => {
-  origConsoleError.apply(console, args);
-  const msg = args.map((a) => String(a)).join(' ');
-  if (msg.includes('OverQuotaMapError') || msg.includes('QuotaExceededError')) {
-    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-  }
-};
-
 window.addEventListener('error', (event) => {
   console.warn('Global error caught:', event.error);
 });
@@ -48,10 +35,14 @@ if ('serviceWorker' in navigator) {
   });
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <ErrorBoundary>
-      <App />
-    </ErrorBoundary>
-  </StrictMode>,
-);
+const rootEl = document.getElementById('root');
+if (rootEl) {
+  (window as any).__FUTSAL_APP_MOUNTED__ = true;
+  createRoot(rootEl).render(
+    <StrictMode>
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    </StrictMode>,
+  );
+}

@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Player, Team, PLAYER_STATUS_LABELS, getTeamFullLabel, PlayerStatus, POSITION_LABELS, PlayerPosition, normalizePlayerPosition, isPlayerInjured } from '../types';
-import { isPlayerActivelyLoanedOutFromTeam } from '../App';
+import { isPlayerActivelyLoanedOutFromTeam } from '../lib/appViewHelpers';
 import { 
   User, 
   Shield, 
@@ -56,6 +56,7 @@ interface LoanManagementModalProps {
     mergeMapping?: Record<string, string>
   ) => Promise<void>;
   onReturnPlayer: (playerId: string, targetReturnTeamId?: string) => Promise<void>;
+  onBulkReturnPlayers?: (playerIds: string[]) => Promise<void>;
   onUpdatePlayer?: (player: Player) => Promise<void>;
   onUpdateLinkedPlayersBatch?: (players: Player[]) => Promise<void>;
   onSyncLoans?: () => Promise<void>;
@@ -73,6 +74,7 @@ export const LoanManagementModal: React.FC<LoanManagementModalProps> = ({
   clubProfile = null,
   onLoanPlayer,
   onReturnPlayer,
+  onBulkReturnPlayers,
   onUpdatePlayer,
   onUpdateLinkedPlayersBatch,
   onSyncLoans,
@@ -81,8 +83,10 @@ export const LoanManagementModal: React.FC<LoanManagementModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'manage' | 'create'>(initialTargetTeamId ? 'create' : 'manage');
   const [manageFilterTeamId, setManageFilterTeamId] = useState<string>('ALL');
-  const [manageStatusFilter, setManageStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
+  const [manageStatusFilter, setManageStatusFilter] = useState<'ALL' | 'SPORADIC' | 'SEASONAL' | 'AVAILABLE'>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [isConfirmBulkReturnOpen, setIsConfirmBulkReturnOpen] = useState<boolean>(false);
+  const [bulkReturnProgress, setBulkReturnProgress] = useState<{ current: number; total: number } | null>(null);
 
   // Create Loan State
   const [sourceTeamFilter, setSourceTeamFilter] = useState<string>('ALL');
@@ -332,11 +336,8 @@ export const LoanManagementModal: React.FC<LoanManagementModalProps> = ({
     });
   }, [players, teams, competitions, matches, clubProfile]);
 
-  const filteredLoanGroups = useMemo(() => {
+  const baseFilteredLoanGroups = useMemo(() => {
     return loanGroups.filter(group => {
-      if (manageStatusFilter === 'ACTIVE' && !group.isActiveLoan) return false;
-      if (manageStatusFilter === 'INACTIVE' && group.isActiveLoan) return false;
-
       if (manageFilterTeamId !== 'ALL') {
         const matchesTeam = group.originTeam?.id === manageFilterTeamId ||
           group.currentActiveTeam?.id === manageFilterTeamId ||
@@ -355,10 +356,36 @@ export const LoanManagementModal: React.FC<LoanManagementModalProps> = ({
 
       return true;
     });
-  }, [loanGroups, manageStatusFilter, manageFilterTeamId, searchQuery]);
+  }, [loanGroups, manageFilterTeamId, searchQuery]);
 
-  const activeLoanGroups = useMemo(() => filteredLoanGroups.filter(g => g.isActiveLoan), [filteredLoanGroups]);
-  const inactiveLoanGroups = useMemo(() => filteredLoanGroups.filter(g => !g.isActiveLoan), [filteredLoanGroups]);
+  const sporadicLoanGroups = useMemo(
+    () => baseFilteredLoanGroups.filter(g => g.isActiveLoan && g.primaryPlayer.status !== 'loan_season'),
+    [baseFilteredLoanGroups]
+  );
+  const seasonalLoanGroups = useMemo(
+    () => baseFilteredLoanGroups.filter(g => g.isActiveLoan && g.primaryPlayer.status === 'loan_season'),
+    [baseFilteredLoanGroups]
+  );
+  const inactiveLoanGroups = useMemo(
+    () => baseFilteredLoanGroups.filter(g => !g.isActiveLoan),
+    [baseFilteredLoanGroups]
+  );
+
+  const filteredLoanGroups = useMemo(() => {
+    if (manageStatusFilter === 'SPORADIC') return sporadicLoanGroups;
+    if (manageStatusFilter === 'SEASONAL') return seasonalLoanGroups;
+    if (manageStatusFilter === 'AVAILABLE') return inactiveLoanGroups;
+    return baseFilteredLoanGroups;
+  }, [manageStatusFilter, baseFilteredLoanGroups, sporadicLoanGroups, seasonalLoanGroups, inactiveLoanGroups]);
+
+  const activeLoanGroups = useMemo(
+    () => filteredLoanGroups.filter(g => g.isActiveLoan),
+    [filteredLoanGroups]
+  );
+  const visibleInactiveLoanGroups = useMemo(
+    () => filteredLoanGroups.filter(g => !g.isActiveLoan),
+    [filteredLoanGroups]
+  );
 
   const handleStartEditLoan = (p: Player) => {
     setEditValidationError(null);
@@ -381,12 +408,23 @@ export const LoanManagementModal: React.FC<LoanManagementModalProps> = ({
     setEditInitialGender(resolvedGender);
     const editingSeason = editingTeamObj ? resolveTeamSeason(editingTeamObj, competitions, matches) : '';
 
+    const pFcf = (p.idFcf || '').trim();
+    const hasRealPFcf = Boolean(pFcf && !pFcf.startsWith('FCF-'));
     const matchingRecords = players.filter((rec) => {
       if (rec.id === p.id) return true;
       const tm = teams.find((t) => t.id === rec.teamId);
       if (!tm || !isTeamInMyClub(tm, clubProfile)) return false;
+      const recFcf = (rec.idFcf || '').trim();
+      const sameRealFcf = hasRealPFcf && Boolean(recFcf && !recFcf.startsWith('FCF-') && recFcf === pFcf);
+      if (!sameRealFcf && !arePlayersMatchingByNameAndSurname(p, rec)) return false;
+      const explicitlyLinked =
+        rec.originalTeamId === resolvedOrigTeamId ||
+        p.originalTeamId === rec.teamId ||
+        Boolean(p.originalTeamId && rec.originalTeamId === p.originalTeamId) ||
+        rec.seasonalTeamId === resolvedOrigTeamId;
+      if (explicitlyLinked && !tm.season) return true;
       if (editingSeason && resolveTeamSeason(tm, competitions, matches) !== editingSeason) return false;
-      return arePlayersMatchingByNameAndSurname(p, rec);
+      return true;
     });
 
     setEditIsInjured(isPlayerInjured(p) || matchingRecords.some((r) => isPlayerInjured(r)));
@@ -492,19 +530,24 @@ export const LoanManagementModal: React.FC<LoanManagementModalProps> = ({
     setIsSubmitting(true);
     try {
       const linkedSeasonTeamId = editLinkedRecords.find((r) => !r.isPrimary && r.status === 'loan_season')?.teamId;
+      const isGlobalBaja = editStatus === 'dropped';
       const updatedPrimary: Player = {
         ...editingPlayer,
         ...editGenderPatch,
         status: editStatus,
-        isInjured: editIsInjured,
+        manuallyDropped: isGlobalBaja ? true : false,
+        isInjured: isGlobalBaja ? false : editIsInjured,
         teamId: effectiveTargetTeamId,
-        originalTeamId: editOriginalTeamId || undefined,
+        originalTeamId: isGlobalBaja && effectiveTargetTeamId === editOriginalTeamId ? undefined : (editOriginalTeamId || undefined),
         seasonalTeamId:
-          editStatus === 'loan_season'
-            ? effectiveTargetTeamId
-            : editStatus === 'loan_temporary'
-              ? (editingPlayer.seasonalTeamId || linkedSeasonTeamId)
-              : undefined,
+          isGlobalBaja
+            ? undefined
+            : editStatus === 'loan_season'
+              ? effectiveTargetTeamId
+              : editStatus === 'loan_temporary'
+                ? (editingPlayer.seasonalTeamId || linkedSeasonTeamId)
+                : undefined,
+        destinationTeamId: isGlobalBaja ? undefined : editingPlayer.destinationTeamId,
         loanStartDate: editStartDate.trim() || undefined,
         loanEndDate: editEndDate.trim() || undefined,
         number: editNumber,
@@ -515,18 +558,24 @@ export const LoanManagementModal: React.FC<LoanManagementModalProps> = ({
       const updatedBatch: Player[] = [updatedPrimary];
       for (const linked of editLinkedRecords) {
         if (linked.isPrimary) continue;
+        const effectiveLinkedStatus: PlayerStatus = isGlobalBaja ? 'dropped' : linked.status;
+        const isLinkedDropped = effectiveLinkedStatus === 'dropped';
         updatedBatch.push({
           ...linked.originalRecord,
           ...editGenderPatch,
-          status: linked.status,
-          isInjured: editIsInjured,
-          originalTeamId: editOriginalTeamId || linked.originalRecord.originalTeamId,
+          status: effectiveLinkedStatus,
+          manuallyDropped: isLinkedDropped ? true : false,
+          isInjured: isGlobalBaja || isLinkedDropped ? false : editIsInjured,
+          originalTeamId: isLinkedDropped && linked.teamId === editOriginalTeamId ? undefined : (editOriginalTeamId || linked.originalRecord.originalTeamId),
           seasonalTeamId:
-            linked.status === 'loan_season'
-              ? linked.teamId
-              : linked.status === 'loan_temporary'
-                ? linked.originalRecord.seasonalTeamId
-                : undefined,
+            isLinkedDropped
+              ? undefined
+              : effectiveLinkedStatus === 'loan_season'
+                ? linked.teamId
+                : effectiveLinkedStatus === 'loan_temporary'
+                  ? linked.originalRecord.seasonalTeamId
+                  : undefined,
+          destinationTeamId: isLinkedDropped ? undefined : linked.originalRecord.destinationTeamId,
           photoUrl: editPhotoUrl,
         });
       }
@@ -807,6 +856,32 @@ export const LoanManagementModal: React.FC<LoanManagementModalProps> = ({
     }
   };
 
+  const handleBulkReturnSporadic = async () => {
+    if (sporadicLoanGroups.length === 0) {
+      setIsConfirmBulkReturnOpen(false);
+      return;
+    }
+    const targetIds = sporadicLoanGroups.map(g => g.primaryPlayer.id);
+    setIsSubmitting(true);
+    setBulkReturnProgress({ current: 0, total: targetIds.length });
+    try {
+      if (onBulkReturnPlayers && targetIds.length > 0) {
+        await onBulkReturnPlayers(targetIds);
+      } else {
+        for (let i = 0; i < targetIds.length; i++) {
+          setBulkReturnProgress({ current: i + 1, total: targetIds.length });
+          await onReturnPlayer(targetIds[i]);
+        }
+      }
+      setIsConfirmBulkReturnOpen(false);
+    } catch (err) {
+      console.error('Error bulk returning sporadic loans:', err);
+    } finally {
+      setBulkReturnProgress(null);
+      setIsSubmitting(false);
+    }
+  };
+
   const handleInitiateReactivateAvailableLoan = (playerRecord: Player, targetTeamIdToActivate: string) => {
     setValidationError(null);
     const origTeam = resolvePlayerOriginTeam(playerRecord, teams);
@@ -1011,541 +1086,524 @@ export const LoanManagementModal: React.FC<LoanManagementModalProps> = ({
           )}
 
           {activeTab === 'manage' ? (
-            <div className="space-y-4 sm:space-y-5">
-              {/* Filter Bar */}
-              <div className="bg-zinc-900/80 border border-white/10 rounded-2xl p-3 flex flex-col gap-2.5">
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
-                  <button
-                    type="button"
-                    onClick={() => setManageStatusFilter('ALL')}
-                    className={cn(
-                      "px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer border whitespace-nowrap shrink-0",
-                      manageStatusFilter === 'ALL'
-                        ? "bg-white text-black border-white shadow-sm"
-                        : "bg-zinc-800/80 text-zinc-400 hover:text-white border-white/5"
-                    )}
-                  >
-                    Todas ({loanGroups.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setManageStatusFilter('ACTIVE')}
-                    className={cn(
-                      "px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer border flex items-center gap-1.5 whitespace-nowrap shrink-0",
-                      manageStatusFilter === 'ACTIVE'
-                        ? "bg-cyan-500 text-black border-cyan-400 shadow-sm"
-                        : "bg-cyan-500/10 text-cyan-300 hover:bg-cyan-500/20 border-cyan-500/20"
-                    )}
-                  >
-                    <CheckCircle2 size={13} />
-                    <span>Activas ({loanGroups.filter(g => g.isActiveLoan).length})</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setManageStatusFilter('INACTIVE')}
-                    className={cn(
-                      "px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer border flex items-center gap-1.5 whitespace-nowrap shrink-0",
-                      manageStatusFilter === 'INACTIVE'
-                        ? "bg-indigo-500 text-white border-indigo-400 shadow-sm"
-                        : "bg-indigo-500/10 text-indigo-300 hover:bg-indigo-500/20 border-indigo-500/20"
-                    )}
-                  >
-                    <Share2 size={13} />
-                    <span>Disponibles ({loanGroups.filter(g => !g.isActiveLoan).length})</span>
-                  </button>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-12 gap-2">
-                  <div className="relative sm:col-span-5">
-                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={searchQuery}
-                      onChange={(e) => setSearchQuery(e.target.value)}
-                      placeholder="Buscar jugador..."
-                      className="w-full bg-zinc-950 border border-white/10 rounded-xl pl-8 pr-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-500"
-                    />
-                  </div>
-
-                  <select
-                    value={manageFilterTeamId}
-                    onChange={(e) => setManageFilterTeamId(e.target.value)}
-                    className="sm:col-span-4 bg-zinc-950 border border-white/10 rounded-xl px-3 py-2 text-xs text-zinc-200 font-bold focus:outline-none focus:border-cyan-500"
-                  >
-                    <option value="ALL">Todos los equipos locales</option>
-                    {localTeams.map(tm => (
-                      <option key={tm.id} value={tm.id}>{formatTeamOptionLabel(tm)}</option>
-                    ))}
-                  </select>
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('create')}
-                    className="sm:col-span-3 px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer"
-                  >
-                    <Plus size={14} strokeWidth={3} />
-                    <span>Nueva Cesión</span>
-                  </button>
-                </div>
-              </div>
-
-              {filteredLoanGroups.length === 0 ? (
-                <div className="p-8 rounded-2xl border border-dashed border-white/10 bg-zinc-900/30 text-center space-y-3">
-                  <div className="w-12 h-12 rounded-2xl bg-zinc-800/80 border border-white/10 flex items-center justify-center mx-auto text-zinc-400">
-                    <ArrowRightLeft size={22} />
-                  </div>
-                  <div className="space-y-1">
-                    <p className="text-sm font-bold text-white">No hay registros de cesiones con este filtro</p>
-                    <p className="text-xs text-zinc-400 max-w-md mx-auto">
-                      Puedes crear una nueva cesión o sincronizar jugadores entre plantillas.
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
-                    {onSyncLoans && (
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          setIsSubmitting(true);
-                          await onSyncLoans();
-                          setIsSubmitting(false);
-                        }}
-                        disabled={isSubmitting}
-                        className="px-4 py-2 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/40 font-bold text-xs inline-flex items-center gap-1.5 transition-all cursor-pointer"
-                      >
-                        <RefreshCw size={14} className={isSubmitting ? "animate-spin" : ""} />
-                        <span>Sincronizar Cesiones</span>
-                      </button>
-                    )}
+            <div className="space-y-3">
+              {/* Compact Search & Team Filter Bar */}
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Buscar jugador, dorsal o ID FCF..."
+                    className="w-full bg-zinc-900/90 border border-white/10 rounded-xl pl-8 pr-7 py-2 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-cyan-500"
+                  />
+                  {searchQuery && (
                     <button
                       type="button"
-                      onClick={() => setActiveTab('create')}
-                      className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs inline-flex items-center gap-1.5 transition-all cursor-pointer"
+                      onClick={() => setSearchQuery('')}
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
+                      aria-label="Limpiar búsqueda"
                     >
-                      <Plus size={15} strokeWidth={3} />
-                      <span>Crear Nueva Cesión</span>
+                      <X size={13} />
                     </button>
-                  </div>
+                  )}
                 </div>
-              ) : (
-                <div className="space-y-5">
-                  {/* ACTIVE LOANS SECTION */}
-                  {(manageStatusFilter === 'ALL' || manageStatusFilter === 'ACTIVE') && activeLoanGroups.length > 0 && (
-                    <div className="space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-cyan-500/20 pb-2">
-                        <div className="flex items-center gap-2">
-                          <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-pulse" />
-                          <h3 className="text-xs font-black uppercase tracking-wider text-cyan-400">
-                            Cesiones Activas ({activeLoanGroups.length})
-                          </h3>
-                        </div>
-                        <span className="text-[11px] text-zinc-400">
-                          Activos en su equipo de destino
+
+                <select
+                  value={manageFilterTeamId}
+                  onChange={(e) => setManageFilterTeamId(e.target.value)}
+                  className="sm:w-64 bg-zinc-900/90 border border-white/10 rounded-xl px-2.5 py-2 text-xs text-zinc-200 font-bold focus:outline-none focus:border-cyan-500"
+                >
+                  <option value="ALL">Todos los equipos locales</option>
+                  {localTeams.map(tm => (
+                    <option key={tm.id} value={tm.id}>{formatTeamOptionLabel(tm)}</option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('create')}
+                  className="px-3 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer shrink-0 active:scale-95"
+                >
+                  <Plus size={14} strokeWidth={3} />
+                  <span>Nueva Cesión</span>
+                </button>
+              </div>
+
+              {/* Windows-style Folder Tabs by Loan Type */}
+              <div className="w-full">
+                <div className="grid grid-cols-4 gap-1 items-end select-none pt-0.5" role="tablist" aria-label="Tipo de cesión">
+                  {([
+                    {
+                      id: 'ALL' as const,
+                      label: 'Todas',
+                      count: baseFilteredLoanGroups.length,
+                      icon: Layers,
+                      activeCls: 'bg-zinc-900 text-white border-t-2 border-t-zinc-200 border-x border-white/15 -mb-px pb-[9px] z-10',
+                      badgeActiveCls: 'bg-white/15 text-white',
+                      iconActiveCls: 'text-white'
+                    },
+                    {
+                      id: 'SPORADIC' as const,
+                      label: 'Puntuales',
+                      count: sporadicLoanGroups.length,
+                      icon: Zap,
+                      activeCls: 'bg-zinc-900 text-cyan-300 border-t-2 border-t-cyan-400 border-x border-white/15 -mb-px pb-[9px] z-10',
+                      badgeActiveCls: 'bg-cyan-500/25 text-cyan-200',
+                      iconActiveCls: 'text-cyan-400'
+                    },
+                    {
+                      id: 'SEASONAL' as const,
+                      label: 'Temporada',
+                      count: seasonalLoanGroups.length,
+                      icon: Calendar,
+                      activeCls: 'bg-zinc-900 text-blue-300 border-t-2 border-t-blue-400 border-x border-white/15 -mb-px pb-[9px] z-10',
+                      badgeActiveCls: 'bg-blue-500/25 text-blue-200',
+                      iconActiveCls: 'text-blue-400'
+                    },
+                    {
+                      id: 'AVAILABLE' as const,
+                      label: 'Disponibles',
+                      count: inactiveLoanGroups.length,
+                      icon: Share2,
+                      activeCls: 'bg-zinc-900 text-indigo-300 border-t-2 border-t-indigo-400 border-x border-white/15 -mb-px pb-[9px] z-10',
+                      badgeActiveCls: 'bg-indigo-500/25 text-indigo-200',
+                      iconActiveCls: 'text-indigo-400'
+                    }
+                  ]).map(tab => {
+                    const TabIcon = tab.icon;
+                    const isSelected = manageStatusFilter === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isSelected}
+                        onClick={() => setManageStatusFilter(tab.id)}
+                        className={cn(
+                          'w-full min-h-[38px] flex items-center justify-center gap-1 sm:gap-1.5 px-1.5 sm:px-3 py-2 text-[10px] sm:text-xs font-black rounded-t-xl transition-all cursor-pointer active:scale-[0.98]',
+                          isSelected
+                            ? tab.activeCls
+                            : 'bg-zinc-950/90 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-900/60 border-t border-x border-white/5 border-b border-b-white/10'
+                        )}
+                      >
+                        <TabIcon className={cn('w-3.5 h-3.5 shrink-0 hidden sm:block', isSelected ? tab.iconActiveCls : 'text-zinc-500')} />
+                        <span className="truncate">{tab.label}</span>
+                        <span
+                          className={cn(
+                            'px-1.5 py-0.5 rounded-md text-[9px] sm:text-[10px] font-black tabular-nums shrink-0 leading-none',
+                            isSelected ? tab.badgeActiveCls : 'bg-zinc-800/90 text-zinc-400'
+                          )}
+                        >
+                          {tab.count}
                         </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Connected Windows Panel */}
+                <div className="bg-zinc-900 border border-white/15 rounded-b-2xl p-2.5 sm:p-3.5 space-y-3 shadow-xl">
+                  {/* Contextual Action Strip inside panel */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
+                    <div className="text-[11px] text-zinc-400 flex items-center gap-1.5 min-w-0">
+                      {manageStatusFilter === 'SPORADIC' && (
+                        <>
+                          <Zap size={13} className="text-cyan-400 shrink-0" />
+                          <span className="truncate">Cesiones de 1 partido activas. Al devolver, vuelven a su equipo anterior.</span>
+                        </>
+                      )}
+                      {manageStatusFilter === 'SEASONAL' && (
+                        <>
+                          <Calendar size={13} className="text-blue-400 shrink-0" />
+                          <span className="truncate">Cesiones activas para toda la temporada.</span>
+                        </>
+                      )}
+                      {manageStatusFilter === 'AVAILABLE' && (
+                        <>
+                          <Share2 size={13} className="text-indigo-400 shrink-0" />
+                          <span className="truncate">Historial de cesiones listas para reactivar rápidamente.</span>
+                        </>
+                      )}
+                      {manageStatusFilter === 'ALL' && (
+                        <>
+                          <Layers size={13} className="text-zinc-300 shrink-0" />
+                          <span className="truncate">
+                            <strong className="text-cyan-300">{sporadicLoanGroups.length}</strong> puntuales ·{' '}
+                            <strong className="text-blue-300">{seasonalLoanGroups.length}</strong> temporada ·{' '}
+                            <strong className="text-indigo-300">{inactiveLoanGroups.length}</strong> disponibles
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    {sporadicLoanGroups.length > 0 && (manageStatusFilter === 'SPORADIC' || manageStatusFilter === 'ALL') && (
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={() => setIsConfirmBulkReturnOpen(true)}
+                        className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 text-[11px] font-black inline-flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 shrink-0 disabled:opacity-50"
+                        title="Devolver en bloque todas las cesiones puntuales visibles"
+                      >
+                        <Undo2 size={13} className="shrink-0" />
+                        <span>Devolver puntuales ({sporadicLoanGroups.length})</span>
+                      </button>
+                    )}
+                  </div>
+
+                  {filteredLoanGroups.length === 0 ? (
+                    <div className="p-6 rounded-xl border border-dashed border-white/10 bg-zinc-950/40 text-center space-y-2.5">
+                      <ArrowRightLeft size={20} className="mx-auto text-zinc-500" />
+                      <p className="text-xs font-bold text-zinc-200">
+                        {manageStatusFilter === 'SPORADIC'
+                          ? 'No hay cesiones puntuales activas con este filtro'
+                          : manageStatusFilter === 'SEASONAL'
+                            ? 'No hay cesiones de temporada activas con este filtro'
+                            : manageStatusFilter === 'AVAILABLE'
+                              ? 'No hay cesiones disponibles en historial'
+                              : 'No hay registros de cesiones con este filtro'}
+                      </p>
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+                        {onSyncLoans && (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setIsSubmitting(true);
+                              await onSyncLoans();
+                              setIsSubmitting(false);
+                            }}
+                            disabled={isSubmitting}
+                            className="px-3 py-1.5 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/35 font-bold text-[11px] inline-flex items-center gap-1.5 transition-all cursor-pointer"
+                          >
+                            <RefreshCw size={12} className={isSubmitting ? 'animate-spin' : ''} />
+                            <span>Sincronizar</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab('create')}
+                          className="px-3 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-black font-black text-[11px] inline-flex items-center gap-1 transition-all cursor-pointer"
+                        >
+                          <Plus size={13} strokeWidth={3} />
+                          <span>Nueva Cesión</span>
+                        </button>
                       </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {/* ACTIVE LOANS (Puntuales & Temporada) */}
+                      {activeLoanGroups.length > 0 && (
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+                          {activeLoanGroups.map(group => {
+                            const p = group.primaryPlayer;
+                            const isSeasonal = p.status === 'loan_season';
+                            const origCat = group.originTeam ? resolveTeamCategoryInfo(group.originTeam, competitions).label : '';
+                            const activeCat = group.currentActiveTeam ? resolveTeamCategoryInfo(group.currentActiveTeam, competitions).label : '';
+                            const isInj = isPlayerInjured(p) || group.appearances.some(a => isPlayerInjured(a.playerRecord));
+                            const secondaryApps = group.appearances.filter(
+                              app =>
+                                app.team &&
+                                !app.isActiveHere &&
+                                !((app.isOrigin && !group.seasonalLoanTeam) || (app.isSeasonalWaiting && group.seasonalLoanTeam))
+                            );
 
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                        {activeLoanGroups.map(group => {
-                          const p = group.primaryPlayer;
-                          const isSeasonal = p.status === 'loan_season';
-                          const statusBadge = isSeasonal
-                            ? PLAYER_STATUS_LABELS.loan_season
-                            : PLAYER_STATUS_LABELS.loan_temporary;
-                          const origCat = group.originTeam ? resolveTeamCategoryInfo(group.originTeam, competitions).label : '';
-                          const origSeason = group.originTeam ? resolveTeamSeason(group.originTeam, competitions, matches) : '';
-                          const activeCat = group.currentActiveTeam ? resolveTeamCategoryInfo(group.currentActiveTeam, competitions).label : '';
-                          const activeSeason = group.currentActiveTeam ? resolveTeamSeason(group.currentActiveTeam, competitions, matches) : '';
-
-                          return (
-                            <div
-                              key={group.key}
-                              className="bg-zinc-900/90 border border-cyan-500/30 rounded-2xl p-3.5 space-y-3 shadow-lg flex flex-col justify-between"
-                            >
-                              {/* Player header row - full width so text never crushes vertically */}
-                              <div className="flex items-center gap-3 min-w-0">
-                                <div className="relative shrink-0">
-                                  <PlayerAvatar player={p} className="w-11 h-11 rounded-full border-2 border-cyan-500/40" />
-                                  <span className="absolute -bottom-1 -left-1 bg-cyan-400 text-black font-mono font-black text-[10px] px-1.5 py-0.2 rounded-full border border-zinc-950">
-                                    #{p.number}
-                                  </span>
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <h4 className="font-black text-sm text-white leading-tight break-words">{p.name}</h4>
-                                  <div className="flex items-center gap-1.5 flex-wrap mt-1">
-                                    {(isPlayerInjured(p) || group.appearances.some(a => isPlayerInjured(a.playerRecord))) && (
-                                      <span className={cn("text-[10px] px-2 py-0.5 rounded-md border font-black uppercase inline-flex items-center gap-1", PLAYER_STATUS_LABELS.injured.badgeColor)}>
-                                        <Stethoscope size={11} />
-                                        <span>Lesionado</span>
-                                      </span>
-                                    )}
-                                    <span className={cn("text-[10px] px-2 py-0.5 rounded-md border font-bold uppercase", statusBadge.badgeColor)}>
-                                      {statusBadge.label}
+                            return (
+                              <div
+                                key={group.key}
+                                className={cn(
+                                  'rounded-xl border p-2.5 space-y-2 transition-colors',
+                                  isSeasonal
+                                    ? 'bg-zinc-950/75 border-blue-500/25 hover:border-blue-400/45'
+                                    : 'bg-zinc-950/75 border-cyan-500/25 hover:border-cyan-400/45'
+                                )}
+                              >
+                                {/* Row 1: Compact Player Identity + Inline Actions */}
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="relative shrink-0">
+                                    <PlayerAvatar player={p} className={cn('w-9 h-9 rounded-full border', isSeasonal ? 'border-blue-400/40' : 'border-cyan-400/40')} />
+                                    <span className={cn(
+                                      'absolute -bottom-0.5 -right-0.5 text-black font-mono font-black text-[9px] px-1 rounded border border-zinc-950 leading-tight',
+                                      isSeasonal ? 'bg-blue-400' : 'bg-cyan-400'
+                                    )}>
+                                      {p.number}
                                     </span>
                                   </div>
-                                </div>
-                              </div>
 
-                              {/* Origin -> (Seasonal) -> Active Team box */}
-                              <div className="p-2.5 rounded-xl bg-zinc-950/70 border border-white/10 space-y-2 text-xs">
-                                <div className="flex items-start justify-between gap-2">
                                   <div className="min-w-0 flex-1">
-                                    <span className="text-[10px] font-bold uppercase tracking-wider text-zinc-500 block">Equipo de Origen (Base)</span>
-                                    <span className="font-bold text-zinc-200 leading-snug break-words block">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <h4 className="font-black text-xs sm:text-[13px] text-white leading-tight truncate max-w-full">
+                                        {p.name}
+                                      </h4>
+                                      <span className={cn(
+                                        'text-[9px] px-1.5 py-0.5 rounded font-black uppercase leading-none shrink-0 border',
+                                        isSeasonal
+                                          ? 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                                          : 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                                      )}>
+                                        {isSeasonal ? 'Temporada' : 'Puntual'}
+                                      </span>
+                                      {isInj && (
+                                        <span className={cn('text-[9px] px-1.5 py-0.5 rounded border font-black uppercase inline-flex items-center gap-0.5 leading-none shrink-0', PLAYER_STATUS_LABELS.injured.badgeColor)}>
+                                          <Stethoscope size={9} />
+                                          <span>Les.</span>
+                                        </span>
+                                      )}
+                                    </div>
+                                    {(p.loanStartDate || p.loanEndDate) && (
+                                      <p className="text-[10px] text-zinc-500 font-mono mt-0.5 leading-none">
+                                        {p.loanStartDate || '—'} → {p.loanEndDate || '—'}
+                                      </p>
+                                    )}
+                                  </div>
+
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={isSubmitting}
+                                      onClick={() => handleStartEditLoan(p)}
+                                      className="p-1.5 rounded-lg bg-zinc-800/90 hover:bg-cyan-500/20 text-zinc-300 hover:text-cyan-300 border border-white/10 transition-colors cursor-pointer"
+                                      title="Editar cesión y equipos"
+                                      aria-label={`Editar ${p.name}`}
+                                    >
+                                      <Edit2 size={13} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={isSubmitting}
+                                      onClick={() => handleReturn(p.id)}
+                                      className="px-2 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/35 text-[10px] font-black inline-flex items-center gap-1 transition-all cursor-pointer active:scale-95"
+                                      title={group.returnDestinationTeam
+                                        ? `Devolver a ${getTeamFullLabel(group.returnDestinationTeam)}`
+                                        : 'Devolver jugador'}
+                                    >
+                                      <Undo2 size={12} className="shrink-0" />
+                                      <span className="hidden sm:inline">Devolver</span>
+                                    </button>
+                                  </div>
+                                </div>
+
+                                {/* Row 2: Compact Route Strip (Origen → [Temp.] → Destino) */}
+                                <div className="px-2 py-1.5 rounded-lg bg-zinc-900/90 border border-white/5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11px] leading-snug">
+                                  <span className="inline-flex items-center gap-1 text-zinc-300 font-medium min-w-0">
+                                    <span className="truncate max-w-[145px] sm:max-w-[175px]" title={group.originTeam ? getTeamFullLabel(group.originTeam) : 'Sin origen'}>
                                       {group.originTeam ? getTeamFullLabel(group.originTeam) : 'Sin origen'}
                                     </span>
-                                  </div>
-                                  {origCat && (
-                                    <div className="flex flex-col items-end gap-0.5 shrink-0">
-                                      <span className="px-2 py-0.5 rounded-md bg-white/10 text-zinc-200 text-[10px] font-bold">
+                                    {origCat && (
+                                      <span className="text-[9px] px-1 py-0.2 rounded bg-white/10 text-zinc-300 font-bold shrink-0">
                                         {origCat}
                                       </span>
-                                      {origSeason && <span className="text-[9px] text-zinc-500 font-mono">{origSeason}</span>}
-                                    </div>
-                                  )}
-                                </div>
+                                    )}
+                                  </span>
 
-                                {group.seasonalLoanTeam && (
-                                  <>
-                                    <div className="flex items-center gap-2 text-blue-400/70">
-                                      <div className="h-px flex-1 bg-white/10" />
-                                      <ArrowDown size={13} className="sm:hidden shrink-0" />
-                                      <ArrowRight size={13} className="hidden sm:block shrink-0" />
-                                      <div className="h-px flex-1 bg-white/10" />
-                                    </div>
-
-                                    <div className="flex items-start justify-between gap-2">
-                                      <div className="min-w-0 flex-1">
-                                        <span className="text-[10px] font-bold uppercase tracking-wider text-blue-400 block">Cesión Temporada previa</span>
-                                        <span className="font-bold text-blue-200 leading-snug break-words block">
+                                  {group.seasonalLoanTeam && (
+                                    <>
+                                      <ArrowRight size={11} className="text-blue-400/70 shrink-0" />
+                                      <span className="inline-flex items-center gap-1 text-blue-200 font-semibold min-w-0">
+                                        <span className="truncate max-w-[130px]" title={`Cesión temporada: ${getTeamFullLabel(group.seasonalLoanTeam)}`}>
                                           {getTeamFullLabel(group.seasonalLoanTeam)}
                                         </span>
-                                      </div>
-                                      <span className="px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-300 border border-blue-500/30 text-[10px] font-bold shrink-0">
-                                        {resolveTeamCategoryInfo(group.seasonalLoanTeam, competitions).label}
                                       </span>
-                                    </div>
-                                  </>
-                                )}
+                                    </>
+                                  )}
 
-                                <div className="flex items-center gap-2 text-cyan-400/70">
-                                  <div className="h-px flex-1 bg-white/10" />
-                                  <ArrowDown size={13} className="sm:hidden shrink-0" />
-                                  <ArrowRight size={13} className="hidden sm:block shrink-0" />
-                                  <div className="h-px flex-1 bg-white/10" />
-                                </div>
+                                  <ArrowRight size={11} className={cn('shrink-0', isSeasonal ? 'text-blue-400' : 'text-cyan-400')} />
 
-                                <div className="flex items-start justify-between gap-2">
-                                  <div className="min-w-0 flex-1">
-                                    <span className="text-[10px] font-bold uppercase tracking-wider text-cyan-400 block">Activo actualmente en</span>
-                                    <span className="font-black text-cyan-200 leading-snug break-words block">
+                                  <span className={cn('inline-flex items-center gap-1 font-bold min-w-0', isSeasonal ? 'text-blue-200' : 'text-cyan-200')}>
+                                    <span className="truncate max-w-[155px] sm:max-w-[190px]" title={group.currentActiveTeam ? getTeamFullLabel(group.currentActiveTeam) : 'Destino'}>
                                       {group.currentActiveTeam ? getTeamFullLabel(group.currentActiveTeam) : 'Destino'}
                                     </span>
-                                  </div>
-                                  {activeCat && (
-                                    <div className="flex flex-col items-end gap-0.5 shrink-0">
-                                      <span className="px-2 py-0.5 rounded-md bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 text-[10px] font-black">
+                                    {activeCat && (
+                                      <span className={cn(
+                                        'text-[9px] px-1 py-0.2 rounded font-black shrink-0',
+                                        isSeasonal ? 'bg-blue-500/20 text-blue-300' : 'bg-cyan-500/20 text-cyan-300'
+                                      )}>
                                         {activeCat}
                                       </span>
-                                      {activeSeason && <span className="text-[9px] text-zinc-400 font-mono">{activeSeason}</span>}
-                                    </div>
-                                  )}
+                                    )}
+                                  </span>
                                 </div>
-                              </div>
 
-                              {/* Where the player appears and their status in each team */}
-                              <div className="space-y-1.5">
-                                <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                                  Equipos vinculados:
-                                </p>
-                                <div className="flex flex-col gap-1.5">
-                                  {group.appearances.map((app, idx) => {
-                                    const stInfo = PLAYER_STATUS_LABELS[app.status] || PLAYER_STATUS_LABELS.squad;
-                                    const appCat = app.team ? resolveTeamCategoryInfo(app.team, competitions).label : '';
-                                    const canReturnHere = Boolean(
-                                      app.team &&
-                                      !app.isActiveHere &&
-                                      (app.isOrigin || app.isSeasonalWaiting)
-                                    );
-                                    const canLoanHere = Boolean(
-                                      app.team &&
-                                      !app.isActiveHere &&
-                                      !app.isOrigin &&
-                                      !app.isSeasonalWaiting
-                                    );
-                                    const eligibility = canLoanHere && app.team
-                                      ? validateLoanEligibility(group.originTeam, app.team, competitions, clubProfile, group.primaryPlayer, matches)
-                                      : null;
-
-                                    return (
-                                      <div
-                                        key={`${group.key}_app_${idx}`}
-                                        className={cn(
-                                          "px-2.5 py-1.5 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2",
-                                          app.isActiveHere
-                                            ? "bg-emerald-950/50 border-emerald-500/40 text-emerald-200"
-                                            : app.isSeasonalWaiting
-                                              ? "bg-blue-950/30 border-blue-500/25 text-blue-200"
-                                              : app.isOrigin
-                                                ? "bg-zinc-950/75 border-amber-500/25 text-zinc-300"
-                                                : "bg-indigo-950/25 border-indigo-500/25 text-indigo-200"
-                                        )}
-                                      >
-                                        <div className="flex items-center gap-2 min-w-0 flex-1">
-                                          <span className={cn(
-                                            "w-2 h-2 rounded-full shrink-0",
-                                            app.isActiveHere
-                                              ? "bg-emerald-400"
-                                              : app.isSeasonalWaiting
-                                                ? "bg-blue-400"
-                                                : app.isOrigin
-                                                  ? "bg-zinc-400"
-                                                  : "bg-indigo-400"
-                                          )} />
-                                          <span className="font-bold leading-snug break-words">
+                                {/* Row 3: Only shown when extra return/reactivate actions exist */}
+                                {secondaryApps.length > 0 && (
+                                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                    {secondaryApps.map((app, idx) => {
+                                      const canReturnDirect = Boolean(app.team && (app.isOrigin || app.isSeasonalWaiting));
+                                      const eligibility = !canReturnDirect && app.team
+                                        ? validateLoanEligibility(group.originTeam, app.team, competitions, clubProfile, group.primaryPlayer, matches)
+                                        : null;
+                                      return (
+                                        <div
+                                          key={`${group.key}_extra_${idx}`}
+                                          className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-zinc-900 border border-white/10 text-[10px] text-zinc-300"
+                                        >
+                                          <span className="truncate max-w-[140px]">
                                             {app.team ? getTeamFullLabel(app.team) : 'Equipo'}
                                           </span>
-                                          {appCat && (
-                                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-white/10 text-zinc-200 font-bold shrink-0">
-                                              {appCat}
-                                            </span>
-                                          )}
-                                          {app.isOrigin && (
-                                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-bold uppercase shrink-0">
-                                              Origen
-                                            </span>
-                                          )}
-                                          {app.isSeasonalWaiting && (
-                                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-300 font-bold uppercase shrink-0">
-                                              Prioridad retorno
-                                            </span>
-                                          )}
-                                        </div>
-
-                                        <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
-                                          <span className="text-[10px] opacity-85 whitespace-nowrap">
-                                            {app.isOrigin ? 'Devolución Disponible' : stInfo.label}
-                                          </span>
-
-                                          {canReturnHere && app.team && (
+                                          {canReturnDirect && app.team && (
                                             <button
                                               type="button"
                                               disabled={isSubmitting}
                                               onClick={() => handleReturn(p.id, app.team!.id)}
-                                              className="px-2.5 py-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/35 text-[10px] font-black transition-all cursor-pointer active:scale-95"
+                                              className="text-amber-300 hover:text-amber-200 font-black cursor-pointer underline-offset-2 hover:underline"
                                               title={`Devolver directamente a ${getTeamFullLabel(app.team)}`}
                                             >
-                                              Devolver aquí
+                                              Devolver a origen
                                             </button>
                                           )}
-
-                                          {canLoanHere && app.team && eligibility && (
+                                          {!canReturnDirect && app.team && eligibility && (
                                             eligibility.allowed ? (
                                               <button
                                                 type="button"
                                                 disabled={isSubmitting}
                                                 onClick={() => handleInitiateReactivateAvailableLoan(app.playerRecord, app.team!.id)}
-                                                className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/30 text-[10px] font-black transition-all cursor-pointer active:scale-95"
-                                                title={`Reactivar cesión en ${getTeamFullLabel(app.team)}`}
+                                                className="text-cyan-300 hover:text-cyan-200 font-black cursor-pointer underline-offset-2 hover:underline"
                                               >
                                                 Ceder aquí
                                               </button>
                                             ) : (
-                                              <span
-                                                className="px-2 py-0.5 rounded bg-red-500/10 text-red-300 border border-red-500/25 text-[9px] font-bold"
-                                                title={eligibility.reason || 'No válido según normativa FCF'}
-                                              >
+                                              <span className="text-red-300/80 font-bold" title={eligibility.reason || ''}>
                                                 {getLoanBlockedShortLabel(eligibility)}
                                               </span>
                                             )
                                           )}
                                         </div>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
+                                      );
+                                    })}
+                                  </div>
+                                )}
                               </div>
-
-                              {/* Bottom full-width action buttons */}
-                              <div className="grid grid-cols-2 gap-2 pt-1">
-                                <button
-                                  type="button"
-                                  disabled={isSubmitting}
-                                  onClick={() => handleStartEditLoan(p)}
-                                  className="py-2 px-3 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/30 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95"
-                                  title="Editar detalles, equipo de origen y estado de cesión del jugador"
-                                >
-                                  <Edit2 size={13} />
-                                  <span>Editar</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={isSubmitting}
-                                  onClick={() => handleReturn(p.id)}
-                                  className="py-2 px-3 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/30 text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 min-w-0"
-                                  title={group.returnDestinationTeam
-                                    ? `Finalizar cesión activa y devolver a ${getTeamFullLabel(group.returnDestinationTeam)}`
-                                    : "Finalizar cesión activa y devolver jugador"}
-                                >
-                                  <Undo2 size={14} className="shrink-0" />
-                                  <span className="truncate">
-                                    {group.seasonalLoanTeam
-                                      ? `Devolver a ${group.seasonalLoanTeam.name}`
-                                      : 'Devolver'}
-                                  </span>
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* INACTIVE / AVAILABLE LOANS SECTION */}
-                  {(manageStatusFilter === 'ALL' || manageStatusFilter === 'INACTIVE') && inactiveLoanGroups.length > 0 && (
-                    <div className="space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-500/20 pb-2">
-                        <div className="flex items-center gap-2">
-                          <span className="w-2.5 h-2.5 rounded-full bg-indigo-400" />
-                          <h3 className="text-xs font-black uppercase tracking-wider text-indigo-300">
-                            Cesiones Disponibles ({inactiveLoanGroups.length})
-                          </h3>
+                            );
+                          })}
                         </div>
-                        <span className="text-[11px] text-zinc-400">
-                          Con historial disponible para reactivar
-                        </span>
-                      </div>
+                      )}
 
-                      <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-                        {inactiveLoanGroups.map(group => {
-                          const p = group.primaryPlayer;
-                          const origCat = group.originTeam ? resolveTeamCategoryInfo(group.originTeam, competitions).label : '';
+                      {/* AVAILABLE / INACTIVE LOANS */}
+                      {visibleInactiveLoanGroups.length > 0 && (
+                        <div className={cn(activeLoanGroups.length > 0 && 'pt-2 border-t border-white/10')}>
+                          {manageStatusFilter === 'ALL' && activeLoanGroups.length > 0 && (
+                            <p className="text-[10px] font-black uppercase tracking-wider text-indigo-300 mb-2 flex items-center gap-1.5">
+                              <Share2 size={11} />
+                              <span>Disponibles para reactivar ({visibleInactiveLoanGroups.length})</span>
+                            </p>
+                          )}
+                          <div className="grid grid-cols-1 lg:grid-cols-2 gap-2">
+                            {visibleInactiveLoanGroups.map(group => {
+                              const p = group.primaryPlayer;
+                              const isGroupBaja = p.status === 'dropped' && Boolean(p.manuallyDropped);
+                              const origCat = group.originTeam ? resolveTeamCategoryInfo(group.originTeam, competitions).label : '';
+                              const isInj = isPlayerInjured(p) || group.appearances.some(a => isPlayerInjured(a.playerRecord));
+                              const reactivateApps = group.appearances.filter(a => !a.isActiveHere && !a.isOrigin && a.team);
 
-                          return (
-                            <div
-                              key={group.key}
-                              className="bg-zinc-900/50 border border-white/10 rounded-2xl p-3.5 space-y-3 flex flex-col justify-between"
-                            >
-                              <div className="flex items-center gap-3 min-w-0">
-                                <div className="relative shrink-0">
-                                  <PlayerAvatar player={p} className="w-11 h-11 rounded-full border border-white/15 opacity-85" />
-                                  <span className="absolute -bottom-1 -left-1 bg-zinc-800 text-zinc-200 font-mono font-black text-[10px] px-1.5 py-0.2 rounded-full border border-white/15">
-                                    #{p.number}
-                                  </span>
-                                </div>
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <h4 className="font-bold text-sm text-zinc-100 leading-tight break-words">{p.name}</h4>
-                                    {(isPlayerInjured(p) || group.appearances.some(a => isPlayerInjured(a.playerRecord))) && (
-                                      <span className={cn("text-[10px] px-2 py-0.5 rounded-md border font-black uppercase inline-flex items-center gap-1", PLAYER_STATUS_LABELS.injured.badgeColor)}>
-                                        <Stethoscope size={11} />
-                                        <span>Lesionado</span>
-                                      </span>
-                                    )}
-                                    <span className="text-[10px] px-2 py-0.5 rounded-md border bg-indigo-500/10 text-indigo-300 border-indigo-500/20 font-bold uppercase">
-                                      Disponible
-                                    </span>
-                                  </div>
-                                  <div className="text-xs text-zinc-400 mt-1 flex items-center gap-1.5 flex-wrap">
-                                    <span>Origen:</span>
-                                    <strong className="text-emerald-400 break-words">
-                                      {group.originTeam ? getTeamFullLabel(group.originTeam) : 'Equipo de origen'}
-                                    </strong>
-                                    {origCat && (
-                                      <span className="text-[9px] px-1.5 py-0.5 rounded bg-white/10 text-zinc-200 font-bold">
-                                        {origCat}
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-
-                              {/* Where the player appears and quick reactivation */}
-                              <div className="pt-2 border-t border-white/5 space-y-1.5">
-                                <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
-                                  Equipos vinculados:
-                                </p>
-                                <div className="flex flex-col gap-1.5">
-                                  {group.appearances.map((app, idx) => {
-                                    const stInfo = PLAYER_STATUS_LABELS[app.status] || PLAYER_STATUS_LABELS.squad;
-                                    const appCat = app.team ? resolveTeamCategoryInfo(app.team, competitions).label : '';
-                                    return (
-                                      <div
-                                        key={`${group.key}_inapp_${idx}`}
-                                        className={cn(
-                                          "px-2.5 py-1.5 rounded-lg border text-[11px] flex flex-wrap items-center justify-between gap-2",
-                                          app.isActiveHere
-                                            ? "bg-emerald-950/40 border-emerald-500/30 text-emerald-300"
-                                            : "bg-indigo-950/30 border-indigo-500/25 text-indigo-200"
-                                        )}
-                                      >
-                                        <div className="flex items-center gap-2 min-w-0 flex-1">
-                                          <span className={cn(
-                                            "w-2 h-2 rounded-full shrink-0",
-                                            app.isActiveHere ? "bg-emerald-400" : "bg-indigo-400"
-                                          )} />
-                                          <span className="font-bold leading-snug break-words">
-                                            {app.team ? getTeamFullLabel(app.team) : 'Equipo'}
-                                          </span>
-                                          {appCat && (
-                                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-white/10 text-zinc-200 font-bold shrink-0">
-                                              {appCat}
-                                            </span>
-                                          )}
-                                        </div>
-
-                                        <div className="flex items-center gap-1.5 shrink-0">
-                                          <span className="text-[10px] opacity-80">
-                                            {app.isActiveHere ? 'En Plantilla' : stInfo.label}
-                                          </span>
-
-                                          {!app.isActiveHere && app.team && (() => {
-                                            const canReactivate = validateLoanEligibility(group.originTeam, app.team, competitions, clubProfile, group.primaryPlayer, matches);
-                                            return canReactivate.allowed ? (
-                                              <button
-                                                type="button"
-                                                disabled={isSubmitting}
-                                                onClick={() => handleInitiateReactivateAvailableLoan(app.playerRecord, app.team!.id)}
-                                                className="px-2.5 py-1 rounded-lg bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/30 text-[10px] font-black transition-all cursor-pointer"
-                                                title={`Reactivar cesión en ${getTeamFullLabel(app.team)}`}
-                                              >
-                                                Ceder aquí
-                                              </button>
-                                            ) : (
-                                              <span
-                                                className="px-2 py-0.5 rounded bg-red-500/10 text-red-300 border border-red-500/25 text-[9px] font-bold"
-                                                title={canReactivate.reason || 'No válido según normativa FCF'}
-                                              >
-                                                {getLoanBlockedShortLabel(canReactivate)}
-                                              </span>
-                                            );
-                                          })()}
-                                        </div>
-                                      </div>
-                                    );
-                                  })}
-                                </div>
-                              </div>
-
-                              <div className="pt-1">
-                                <button
-                                  type="button"
-                                  disabled={isSubmitting}
-                                  onClick={() => handleStartEditLoan(p)}
-                                  className="w-full py-2 px-3 rounded-xl bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95"
-                                  title="Editar estado y vincular de cesión"
+                              return (
+                                <div
+                                  key={group.key}
+                                  className={cn(
+                                    'rounded-xl border p-2.5 space-y-2 transition-colors',
+                                    isGroupBaja
+                                      ? 'border-red-500/20 bg-zinc-950/60 hover:border-red-500/40'
+                                      : 'border-white/10 bg-zinc-950/60 hover:border-indigo-400/35'
+                                  )}
                                 >
-                                  <Edit2 size={13} />
-                                  <span>Editar Registro</span>
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <div className="relative shrink-0">
+                                      <PlayerAvatar player={p} className="w-9 h-9 rounded-full border border-white/15 opacity-90" />
+                                      <span className="absolute -bottom-0.5 -right-0.5 bg-zinc-700 text-zinc-100 font-mono font-black text-[9px] px-1 rounded border border-zinc-950 leading-tight">
+                                        {p.number}
+                                      </span>
+                                    </div>
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <h4 className="font-bold text-xs sm:text-[13px] text-zinc-100 leading-tight truncate max-w-full">
+                                          {p.name}
+                                        </h4>
+                                        {isGroupBaja ? (
+                                          <span className="text-[9px] px-1.5 py-0.5 rounded border bg-red-500/15 text-red-300 border-red-500/30 font-black uppercase leading-none shrink-0">
+                                            Baja
+                                          </span>
+                                        ) : (
+                                          <span className="text-[9px] px-1.5 py-0.5 rounded border bg-indigo-500/15 text-indigo-300 border-indigo-500/30 font-black uppercase leading-none shrink-0">
+                                            Disponible
+                                          </span>
+                                        )}
+                                        {isInj && (
+                                          <span className={cn('text-[9px] px-1.5 py-0.5 rounded border font-black uppercase inline-flex items-center gap-0.5 leading-none shrink-0', PLAYER_STATUS_LABELS.injured.badgeColor)}>
+                                            <Stethoscope size={9} />
+                                            <span>Les.</span>
+                                          </span>
+                                        )}
+                                      </div>
+                                      <p className="text-[11px] text-zinc-400 mt-0.5 truncate">
+                                        Origen: <strong className="text-emerald-400 font-semibold">{group.originTeam ? getTeamFullLabel(group.originTeam) : 'Sin origen'}</strong>
+                                        {origCat && <span className="text-zinc-500 ml-1">({origCat})</span>}
+                                      </p>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={isSubmitting}
+                                      onClick={() => handleStartEditLoan(p)}
+                                      className="p-1.5 rounded-lg bg-zinc-800/90 hover:bg-cyan-500/20 text-zinc-300 hover:text-cyan-300 border border-white/10 transition-colors cursor-pointer shrink-0"
+                                      title="Editar registro"
+                                      aria-label={`Editar ${p.name}`}
+                                    >
+                                      <Edit2 size={13} />
+                                    </button>
+                                  </div>
+
+                                  {reactivateApps.length > 0 && (
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      {reactivateApps.map((app, idx) => {
+                                        const appCat = resolveTeamCategoryInfo(app.team!, competitions).label;
+                                        if (isGroupBaja || app.status === 'dropped') {
+                                          return (
+                                            <span
+                                              key={`${group.key}_react_${idx}`}
+                                              className="px-2 py-1 rounded-lg bg-red-500/10 text-red-300/90 border border-red-500/25 text-[10px] font-bold inline-flex items-center gap-1"
+                                              title={`Baja en ${getTeamFullLabel(app.team!)}`}
+                                            >
+                                              <Ban size={10} className="shrink-0" />
+                                              <span className="truncate max-w-[165px]">{getTeamFullLabel(app.team!)} · Baja</span>
+                                            </span>
+                                          );
+                                        }
+                                        const canReactivate = validateLoanEligibility(group.originTeam, app.team!, competitions, clubProfile, group.primaryPlayer, matches);
+                                        return canReactivate.allowed ? (
+                                          <button
+                                            key={`${group.key}_react_${idx}`}
+                                            type="button"
+                                            disabled={isSubmitting}
+                                            onClick={() => handleInitiateReactivateAvailableLoan(app.playerRecord, app.team!.id)}
+                                            className="px-2 py-1 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/30 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                            title={`Reactivar cesión en ${getTeamFullLabel(app.team!)}`}
+                                          >
+                                            <ArrowRight size={10} className="text-cyan-400 shrink-0" />
+                                            <span className="truncate max-w-[165px]">Ceder a {getTeamFullLabel(app.team!)}</span>
+                                            {appCat && <span className="text-[9px] text-cyan-300/75 font-mono">{appCat}</span>}
+                                          </button>
+                                        ) : (
+                                          <span
+                                            key={`${group.key}_react_${idx}`}
+                                            className="px-2 py-1 rounded-lg bg-red-500/10 text-red-300 border border-red-500/20 text-[10px] font-bold inline-flex items-center gap-1"
+                                            title={canReactivate.reason || 'No válido según normativa FCF'}
+                                          >
+                                            <Ban size={10} className="shrink-0" />
+                                            <span className="truncate max-w-[140px]">{getTeamFullLabel(app.team!)}</span>
+                                            <span className="text-[9px] opacity-80">({getLoanBlockedShortLabel(canReactivate)})</span>
+                                          </span>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
-              )}
+              </div>
             </div>
           ) : (
             /* CREATE NEW LOAN TAB */
@@ -2014,6 +2072,95 @@ export const LoanManagementModal: React.FC<LoanManagementModalProps> = ({
             </button>
           )}
         </div>
+
+        {/* Bulk Return Sporadic Loans Confirmation Overlay */}
+        {isConfirmBulkReturnOpen && (
+          <div className="fixed inset-0 z-[820] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+            <div className="bg-zinc-900 border border-amber-500/30 p-4 sm:p-5 rounded-2xl max-w-md w-full space-y-3.5 shadow-2xl">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="p-2 rounded-xl bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0">
+                    <Undo2 size={16} />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-black text-white uppercase tracking-wide">
+                      Devolver cesiones puntuales
+                    </h3>
+                    <p className="text-[11px] text-zinc-400">
+                      Se devolverán <strong className="text-amber-300">{sporadicLoanGroups.length}</strong> jugador{sporadicLoanGroups.length === 1 ? '' : 'es'} a su equipo anterior.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => setIsConfirmBulkReturnOpen(false)}
+                  className="p-1 rounded-lg text-zinc-400 hover:text-white hover:bg-white/10 cursor-pointer shrink-0"
+                  aria-label="Cerrar confirmación"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <div className="max-h-56 overflow-y-auto space-y-1.5 pr-1">
+                {sporadicLoanGroups.map(group => (
+                  <div
+                    key={`bulk_ret_${group.key}`}
+                    className="px-2.5 py-1.5 rounded-lg bg-zinc-950/80 border border-white/10 flex items-center justify-between gap-2 text-[11px]"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="font-mono font-black text-cyan-300 shrink-0">#{group.primaryPlayer.number}</span>
+                      <span className="font-bold text-white truncate">{group.primaryPlayer.name}</span>
+                    </div>
+                    <div className="flex items-center gap-1 text-[10px] text-zinc-400 shrink-0 max-w-[48%]">
+                      <ArrowRight size={10} className="text-amber-400 shrink-0" />
+                      <span className="truncate text-amber-200 font-semibold">
+                        {group.returnDestinationTeam ? getTeamFullLabel(group.returnDestinationTeam) : 'Origen'}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <p className="text-[10px] text-zinc-400 leading-snug bg-zinc-950/50 border border-white/5 rounded-lg px-2.5 py-2">
+                En los equipos que abandonan quedarán marcados como <strong>Cesión Disponible</strong> para poder reactivarlos cuando los necesites.
+              </p>
+
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isSubmitting}
+                  onClick={() => setIsConfirmBulkReturnOpen(false)}
+                  className="py-2 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  Cancelar
+                </button>
+                <button
+                  type="button"
+                  disabled={isSubmitting || sporadicLoanGroups.length === 0}
+                  onClick={handleBulkReturnSporadic}
+                  className="py-2 rounded-xl bg-amber-500 hover:bg-amber-400 text-black text-xs font-black uppercase tracking-wide flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-95 disabled:opacity-60"
+                >
+                  {bulkReturnProgress ? (
+                    <>
+                      <RefreshCw size={13} className="animate-spin" />
+                      <span>
+                        {bulkReturnProgress.total > 0 && bulkReturnProgress.current > 0
+                          ? `Devolviendo ${bulkReturnProgress.current}/${bulkReturnProgress.total}`
+                          : 'Devolviendo...'}
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <Undo2 size={13} />
+                      <span>Confirmar ({sporadicLoanGroups.length})</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Loan Type Selection Modal Overlay */}
         {pendingLoanActivation && (

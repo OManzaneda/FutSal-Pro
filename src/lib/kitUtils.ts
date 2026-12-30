@@ -1,5 +1,6 @@
-import { Team, ClubProfile, getCleanClubName } from '../types';
-import { isSafeTeamMatch } from './teamDeduplication';
+import { type Team, type ClubProfile, getCleanClubName } from '../types.ts';
+import { isSafeTeamMatch } from './teamDeduplication.ts';
+import type { KitPattern } from '../components/KitIcon.tsx';
 
 export function normalizeTeamStr(s: string) {
   if (!s) return '';
@@ -27,8 +28,6 @@ export function areTeamsMatching(name1: string, name2: string, code1?: string, c
   return isSafeTeamMatch(name1, name2, code1, code2);
 }
 
-
-import { KitPattern } from '../components/KitIcon';
 
 const VALID_KIT_PATTERNS: KitPattern[] = ['solid', 'diagonal', 'stripes', 'horizontal', 'halves', 'sash', 'sash-right'];
 

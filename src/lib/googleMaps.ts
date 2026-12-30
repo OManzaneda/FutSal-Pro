@@ -36,12 +36,9 @@ export function setSimulatedGPS(config: Partial<SimulatedGPSConfig>) {
   } catch (e) {}
 }
 
-export const GOOGLE_MAPS_API_KEY =
-  (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string) || "";
+export const GOOGLE_MAPS_API_KEY = "";
 
-let googleScriptLoadingPromise: Promise<void> | null = null;
-
-export function loadGoogleMapsScript(apiKey: string = GOOGLE_MAPS_API_KEY): Promise<void> {
+export function loadGoogleMapsScript(_apiKey: string = ""): Promise<void> {
   return Promise.resolve();
 }
 
@@ -697,20 +694,15 @@ export async function getTravelTime(
       body: JSON.stringify({ origin, destination })
     });
 
-    if (res.status === 429) {
-      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-    } else if (res.ok) {
+    if (res.ok) {
       const data = await res.json();
-      if (data?.quotaExceeded || data?.error?.status === 'RESOURCE_EXHAUSTED') {
-        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-      }
       if (data && data.success) {
         travelTimeCache.set(cacheKey, data);
         return data;
       }
     }
   } catch (err) {
-    console.warn('Error fetching travel time from Google Maps:', err);
+    console.warn('Error fetching travel time estimate:', err);
   }
 
   // Client-side fallback estimation if server call fails
@@ -758,22 +750,14 @@ export async function searchGoogleMapsPlaces(query: string, cityHint?: string): 
       body: JSON.stringify({ query, cityHint })
     });
 
-    if (res.status === 429) {
-      window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-      return [];
-    }
-
     if (res.ok) {
       const data = await res.json();
-      if (data?.quotaExceeded || data?.error?.status === 'RESOURCE_EXHAUSTED') {
-        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-      }
       if (data && data.success && Array.isArray(data.places)) {
         return data.places;
       }
     }
   } catch (err) {
-    console.warn('Google Maps Places search fetch failed:', err);
+    console.warn('Places search fetch failed:', err);
   }
 
   return [];

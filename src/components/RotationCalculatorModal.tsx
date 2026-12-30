@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   X as CloseIcon,
@@ -23,9 +23,14 @@ import {
 } from 'lucide-react';
 import jsPDF from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { Match, Player, Team, PlayerPosition, POSITION_LABELS } from '../types';
+import { Match, Player, Team, PlayerPosition, POSITION_LABELS, ScheduledRotationState, normalizePlayerPosition } from '../types';
 import { cn } from '../lib/utils';
 import { getMatchUncalledPlayerIds } from '../lib/matchUtils';
+import {
+  computeRotationSchedule,
+  buildSwapsFromSchedule,
+  isGoalkeeperPlayerHelper
+} from '../lib/rotationEngine';
 
 // Orden táctico de posiciones en fútbol sala: Cierres (FIXO), Alas (ALA), Pívots (PIVO), Posición Libre (LIBRE), Porteros (GK)
 const POSITION_SORT_ORDER: Record<string, number> = {
@@ -38,8 +43,8 @@ const POSITION_SORT_ORDER: Record<string, number> = {
 
 const sortByPositionAndNumber = <T extends { position?: string; number: number }>(list: T[]): T[] => {
   return [...list].sort((a, b) => {
-    const posA = POSITION_SORT_ORDER[a.position || ''] ?? 99;
-    const posB = POSITION_SORT_ORDER[b.position || ''] ?? 99;
+    const posA = POSITION_SORT_ORDER[normalizePlayerPosition(a.position)] ?? 99;
+    const posB = POSITION_SORT_ORDER[normalizePlayerPosition(b.position)] ?? 99;
     if (posA !== posB) {
       return posA - posB;
     }
@@ -47,44 +52,8 @@ const sortByPositionAndNumber = <T extends { position?: string; number: number }
   });
 };
 
-// Helper to reliably detect if a player is a goalkeeper
-export const isGoalkeeperPlayer = (p: Partial<Player> | null | undefined, match?: Match | null): boolean => {
-  if (!p) return false;
-  const pos = (p.position || '').toUpperCase().trim();
-  if (
-    pos === 'GK' ||
-    pos === 'POR' ||
-    pos === 'PORTERO' ||
-    pos === 'PO' ||
-    pos === 'GOALKEEPER' ||
-    pos === 'ARQUERO' ||
-    pos === 'GUARDAMETA' ||
-    pos.startsWith('PORT') ||
-    pos.includes('PORTER')
-  ) {
-    return true;
-  }
-  if ((p as any).isGoalkeeper === true || (p as any).role === 'GK' || (p as any).role === 'POR') {
-    return true;
-  }
-  if (match) {
-    const m = match as any;
-    if (m.goalkeeperAId === p.id || m.goalkeeperBId === p.id) return true;
-    const formationPositions = m.formationPositions || {};
-    const slotPos = formationPositions[p.id || ''];
-    if (slotPos) {
-      if (typeof slotPos === 'string') {
-        const s = slotPos.toUpperCase().trim();
-        if (s === 'GK' || s.includes('POR') || s.includes('GK') || s === '2-3') return true;
-      } else if (typeof slotPos === 'object') {
-        const label = (slotPos.label || '').toUpperCase();
-        const y = slotPos.y !== undefined ? slotPos.y : 50;
-        if (label === 'GK' || label.includes('POR') || y >= 75) return true;
-      }
-    }
-  }
-  return false;
-};
+// Helper to reliably detect if a player is a goalkeeper (re-exported from shared rotationEngine)
+export const isGoalkeeperPlayer = isGoalkeeperPlayerHelper;
 
 interface RotationCalculatorModalProps {
   isOpen: boolean;
@@ -95,6 +64,7 @@ interface RotationCalculatorModalProps {
   t: (key: string) => string;
   onUpdatePlayerStrength?: (playerId: string, strength: number) => Promise<void> | void;
   onUpdatePlayerSecondaryPosition?: (playerId: string, secondaryPosition: PlayerPosition | undefined) => Promise<void> | void;
+  onSaveScheduledRotation?: (state: ScheduledRotationState, applyStartersIfAtZero: boolean) => Promise<void> | void;
 }
 
 export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = ({
@@ -104,36 +74,114 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
   players,
   teams,
   onUpdatePlayerStrength,
-  onUpdatePlayerSecondaryPosition
+  onUpdatePlayerSecondaryPosition,
+  onSaveScheduledRotation
 }) => {
-  // 1. Identify myTeam
-  const myTeamId = match ? (match.isMyTeamLocal !== false ? match.teamAId : match.teamBId) : null;
+  // 1. Identify myTeam robustly
+  const isEffectiveLocal = useMemo(() => {
+    if (!match) return true;
+    const teamAObj = teams.find(tm => tm.id === match.teamAId);
+    const teamBObj = teams.find(tm => tm.id === match.teamBId);
+    const isTeamAOur = Boolean(teamAObj && !teamAObj.isRival);
+    const isTeamBOur = Boolean(teamBObj && !teamBObj.isRival);
+    if (isTeamBOur && !isTeamAOur) return false;
+    if (isTeamAOur && !isTeamBOur) return true;
+    return match.isMyTeamLocal !== false;
+  }, [match, teams]);
+
+  const myTeamId = match ? (isEffectiveLocal ? match.teamAId : match.teamBId) : null;
   const myTeam = teams.find(t => t.id === myTeamId);
 
-  // 2. Identify match convocados for my team (excluding removed / uncalled)
+  // 2. Identify match convocados strictly for my team (excluding opponent lineup, removed/uncalled, and inactive statuses)
   const myConvocados = useMemo(() => {
     if (!match || !myTeamId) return [];
 
     const removedSet = getMatchUncalledPlayerIds(match, players, teams);
+    const myLineupSet = new Set<string>(isEffectiveLocal ? (match.lineupA || []) : (match.lineupB || []));
+    const inactiveStatuses = new Set(['dropped', 'return_available', 'loan_available']);
 
+    const seenIds = new Set<string>();
     const teamPlayers = players.filter(p => {
+      if (!p || !p.id || seenIds.has(p.id)) return false;
       if (removedSet.has(p.id)) return false;
-      if (p.teamId === myTeamId) return true;
-      if ((match.lineupA || []).includes(p.id) || (match.lineupB || []).includes(p.id)) return true;
-      return false;
+      if (inactiveStatuses.has(p.status || '')) return false;
+      const belongsToMyTeam = p.teamId === myTeamId || myLineupSet.has(p.id);
+      if (!belongsToMyTeam) return false;
+      seenIds.add(p.id);
+      return true;
     });
 
     if (teamPlayers.length === 0) {
-      return players.filter(p => p.teamId === myTeamId && !removedSet.has(p.id));
+      return players.filter(p => p && p.teamId === myTeamId && !removedSet.has(p.id) && !inactiveStatuses.has(p.status || ''));
     }
 
     return teamPlayers;
-  }, [match, myTeamId, players, teams]);
+  }, [match, myTeamId, isEffectiveLocal, players, teams]);
 
-  // Goalkeeper manual overrides (permite al usuario marcar/desmarcar porteros fijos al vuelo)
+  // Match timing (needed early for period-scoped GK selection)
+  const periods = match?.settings?.periods || 2;
+  const periodDuration = match?.settings?.periodDuration || 25; // minutes
+  const totalMatchTime = periods * periodDuration; // e.g. 50 minutes
+
+  // Excluded outfield player IDs (ej. lesión puntual o desconvocatoria de última hora)
+  const [excludedPlayerIds, setExcludedPlayerIds] = useState<Set<string>>(new Set());
+
+  // Selección manual de los 5 iniciales por parte (1 POR + 4 de campo) sin bloqueo por posición
+  const [starterPickerPeriod, setStarterPickerPeriod] = useState<number>(1);
+  const [starterPickerSlot, setStarterPickerSlot] = useState<'GK' | 'FIELD'>('FIELD');
+  const [forcedPeriodGkIds, setForcedPeriodGkIds] = useState<Record<number, string>>(() => {
+    const saved = match?.scheduledRotation;
+    const init: Record<number, string> = {};
+    if (saved?.periodGkIds) {
+      Object.entries(saved.periodGkIds).forEach(([k, v]) => {
+        const pNum = Number(k);
+        if (Number.isFinite(pNum) && typeof v === 'string' && v) {
+          init[pNum] = v;
+        }
+      });
+    }
+    if (!init[1] && saved?.initialGkId) {
+      init[1] = saved.initialGkId;
+    }
+    return init;
+  });
+
+  const activePickerPeriod = Math.min(Math.max(1, starterPickerPeriod), periods);
+
+  const cleanForcedPeriodGkIds = useMemo(() => {
+    const validSet = new Set(myConvocados.filter(p => !excludedPlayerIds.has(p.id)).map(p => p.id));
+    const cleaned: Record<number, string> = {};
+    Object.entries(forcedPeriodGkIds).forEach(([k, gkId]) => {
+      const pNum = Number(k);
+      if (Number.isFinite(pNum) && gkId && validSet.has(gkId)) {
+        cleaned[pNum] = gkId;
+      }
+    });
+    return cleaned;
+  }, [forcedPeriodGkIds, myConvocados, excludedPlayerIds]);
+
+  // Goalkeeper manual overrides (legacy toggle support when no explicit period GK is assigned)
   const [goalkeeperOverrides, setGoalkeeperOverrides] = useState<Record<string, boolean>>({});
 
+  const effectiveActivePeriodGkId = useMemo(() => {
+    const explicit = cleanForcedPeriodGkIds[activePickerPeriod];
+    if (explicit) return explicit;
+    // Check if there is an explicit P1 fallback from saved plan
+    if (cleanForcedPeriodGkIds[1] && activePickerPeriod === 1) return cleanForcedPeriodGkIds[1];
+    // Check lineup slot 0 if valid
+    const myLineup = isEffectiveLocal ? (match?.lineupA || []) : (match?.lineupB || []);
+    const validSet = new Set(myConvocados.filter(p => !excludedPlayerIds.has(p.id)).map(p => p.id));
+    if (myLineup[0] && validSet.has(myLineup[0]) && isGoalkeeperPlayer(myConvocados.find(p => p.id === myLineup[0]), match)) {
+      return myLineup[0];
+    }
+    return '';
+  }, [cleanForcedPeriodGkIds, activePickerPeriod, isEffectiveLocal, match, myConvocados, excludedPlayerIds]);
+
   const checkIsGoalkeeper = (p: Player): boolean => {
+    // When a goalkeeper is explicitly assigned for the active period, ONLY that player is locked in goal
+    if (cleanForcedPeriodGkIds[activePickerPeriod]) {
+      return p.id === cleanForcedPeriodGkIds[activePickerPeriod];
+    }
     if (goalkeeperOverrides[p.id] !== undefined) {
       return goalkeeperOverrides[p.id];
     }
@@ -142,21 +190,43 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
 
   const handleTogglePlayerGoalkeeper = (playerId: string, makeGoalkeeper: boolean) => {
     setGoalkeeperOverrides(prev => ({ ...prev, [playerId]: makeGoalkeeper }));
+    if (makeGoalkeeper) {
+      setForcedPeriodGkIds(prev => ({ ...prev, [activePickerPeriod]: playerId }));
+    } else if (forcedPeriodGkIds[activePickerPeriod] === playerId) {
+      setForcedPeriodGkIds(prev => {
+        const copy = { ...prev };
+        delete copy[activePickerPeriod];
+        return copy;
+      });
+    }
   };
+
+  // All non-excluded convocados ordered visually for the 5 Iniciales picker (GKs -> secondary GK -> field by position/dorsal)
+  const allPickerConvocados = useMemo(() => {
+    const nonExcluded = myConvocados.filter(p => !excludedPlayerIds.has(p.id));
+    const getPri = (p: Player) => {
+      if (normalizePlayerPosition(p.position) === 'GK') return 0;
+      if (p.secondaryPosition && normalizePlayerPosition(p.secondaryPosition) === 'GK') return 1;
+      if (isGoalkeeperPlayer(p, match)) return 0;
+      return 2;
+    };
+    return [...nonExcluded].sort((a, b) => {
+      const pd = getPri(a) - getPri(b);
+      if (pd !== 0) return pd;
+      return (a.number || 0) - (b.number || 0);
+    });
+  }, [myConvocados, excludedPlayerIds, match]);
 
   // Goalkeepers (fijos en portería, no rotan con los 4 jugadores de campo)
   const goalkeepers = useMemo(() => {
     return myConvocados.filter(p => checkIsGoalkeeper(p));
-  }, [myConvocados, goalkeeperOverrides, match]);
+  }, [myConvocados, goalkeeperOverrides, match, cleanForcedPeriodGkIds, activePickerPeriod]);
 
   // Outfield convocados (los que participan en la rotación de pista de 4 jugadores), ordenados por posición (Cierres, Alas, Pívots) y dorsal
   const allFieldConvocados = useMemo(() => {
     const outfield = myConvocados.filter(p => !checkIsGoalkeeper(p));
     return sortByPositionAndNumber(outfield);
-  }, [myConvocados, goalkeeperOverrides, match]);
-
-  // Excluded outfield player IDs (ej. lesión puntual o desconvocatoria de última hora)
-  const [excludedPlayerIds, setExcludedPlayerIds] = useState<Set<string>>(new Set());
+  }, [myConvocados, goalkeeperOverrides, match, cleanForcedPeriodGkIds, activePickerPeriod]);
   const [isConvocadosExpanded, setIsConvocadosExpanded] = useState(false);
   const [copiedGuide, setCopiedGuide] = useState(false);
 
@@ -201,27 +271,32 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
     }
   };
 
-  // Active view tab: 'OVERVIEW' | 'SCHEDULE' (Guía minuto a minuto eliminada)
-  const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'SCHEDULE'>('OVERVIEW');
+  // Active view tab: 'OVERVIEW' | 'SCHEDULE' | 'CHANGES'
+  const [activeTab, setActiveTab] = useState<'OVERVIEW' | 'SCHEDULE' | 'CHANGES'>('OVERVIEW');
+  const [copiedChanges, setCopiedChanges] = useState(false);
 
   // Active outfield players in rotation, ordenados estrictamente por Cierres -> Alas -> Pívots -> Otros, y por número de dorsal
   const activeFieldPlayers = useMemo(() => {
-    const list = allFieldConvocados.filter(p => !excludedPlayerIds.has(p.id)).map(p => ({
-      ...p,
-      secondaryPosition: getEffectiveSecondaryPosition(p.id)
-    }));
+    const list = allFieldConvocados
+      .filter(p => !excludedPlayerIds.has(p.id) && !checkIsGoalkeeper(p))
+      .map(p => {
+        const primaryPos = normalizePlayerPosition(p.position);
+        const rawSec = getEffectiveSecondaryPosition(p.id);
+        const secNorm = rawSec ? normalizePlayerPosition(rawSec) : undefined;
+        const cleanSec = secNorm && secNorm !== primaryPos && secNorm !== 'GK' ? secNorm : undefined;
+        return {
+          ...p,
+          position: primaryPos,
+          secondaryPosition: cleanSec
+        };
+      });
     return sortByPositionAndNumber(list);
-  }, [allFieldConvocados, excludedPlayerIds, myTeamId, secondaryPositionOverrides, players]);
+  }, [allFieldConvocados, excludedPlayerIds, myTeamId, secondaryPositionOverrides, players, goalkeeperOverrides, match, cleanForcedPeriodGkIds, activePickerPeriod]);
 
   // Number of outfield players in rotation (N)
   const N = activeFieldPlayers.length;
   const courtSpots = 4; // Futsal outfield spots on pitch
   const benchSpots = Math.max(0, N - courtSpots);
-
-  // Match timing
-  const periods = match?.settings?.periods || 2;
-  const periodDuration = match?.settings?.periodDuration || 25; // minutes
-  const totalMatchTime = periods * periodDuration; // e.g. 50 minutes
 
   // Core Futsal Math:
   // Total court minutes produced by the 4 positions
@@ -250,12 +325,189 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
   });
   const changeInterval = Math.max(minChangeInterval, selectedInterval);
 
-  // VARIABLE 3: Método unificado para todo el partido: cambios de 1, 2, 3 o 4 jugadores
+  // VARIABLE 3: Método base: cambios de 1, 2, 3 o 4 jugadores
   const [playersToChange, setPlayersToChange] = useState<number>(() => {
     if (maxChangeable >= 2) return 2; // Por defecto parejas (estándar futsal)
     return 1;
   });
   const X = Math.min(playersToChange, maxChangeable);
+
+  // Interruptor para permitir cambiar dinámicamente el nº de jugadores por ventana (por defecto automático)
+  const [autoAdjustSwapCount, setAutoAdjustSwapCount] = useState<boolean>(true);
+
+  // Selección manual de los 4 jugadores de campo iniciales por parte (1-indexed); ausente = automático
+  const [forcedPeriodStarters, setForcedPeriodStarters] = useState<Record<number, string[]>>(() => {
+    const saved = match?.scheduledRotation;
+    const init: Record<number, string[]> = {};
+    if (saved?.periodStarters) {
+      Object.entries(saved.periodStarters).forEach(([k, v]) => {
+        const pNum = Number(k);
+        if (Number.isFinite(pNum) && Array.isArray(v) && v.length === 4) {
+          init[pNum] = v;
+        }
+      });
+    }
+    if (!init[1] && Array.isArray(saved?.initialStarters) && saved.initialStarters.length === 4) {
+      init[1] = saved.initialStarters;
+    }
+    return init;
+  });
+
+  // Precargar configuración guardada en el partido cuando se reabre el modal
+  useEffect(() => {
+    if (!isOpen) return;
+    const saved = match?.scheduledRotation;
+    if (!saved) return;
+    if (typeof saved.intervalMinutes === 'number' && saved.intervalMinutes >= 3.0) {
+      setSelectedInterval(saved.intervalMinutes);
+    }
+    if (typeof saved.baseMethodX === 'number' && saved.baseMethodX >= 1) {
+      setPlayersToChange(saved.baseMethodX);
+    }
+    if (typeof saved.autoAdjustSwapCount === 'boolean') {
+      setAutoAdjustSwapCount(saved.autoAdjustSwapCount);
+    }
+    const nextMap: Record<number, string[]> = {};
+    if (saved.periodStarters) {
+      Object.entries(saved.periodStarters).forEach(([k, v]) => {
+        const pNum = Number(k);
+        if (Number.isFinite(pNum) && Array.isArray(v) && v.length === 4) {
+          nextMap[pNum] = v;
+        }
+      });
+    }
+    if (!nextMap[1] && Array.isArray(saved.initialStarters) && saved.initialStarters.length === 4) {
+      nextMap[1] = saved.initialStarters;
+    }
+    const nextGkMap: Record<number, string> = {};
+    if (saved.periodGkIds) {
+      Object.entries(saved.periodGkIds).forEach(([k, v]) => {
+        const pNum = Number(k);
+        if (Number.isFinite(pNum) && typeof v === 'string' && v) {
+          nextGkMap[pNum] = v;
+        }
+      });
+    }
+    if (!nextGkMap[1] && saved.initialGkId) {
+      nextGkMap[1] = saved.initialGkId;
+    }
+    setForcedPeriodStarters(nextMap);
+    setForcedPeriodGkIds(nextGkMap);
+    setStarterPickerPeriod(Math.min(Math.max(1, match?.currentPeriod || 1), periods));
+    setStarterPickerSlot('FIELD');
+  }, [isOpen, match?.id]);
+
+  // Limpiar IDs de titulares que ya no estén disponibles en campo por cada parte
+  const cleanForcedPeriodStarters = useMemo(() => {
+    const validAllSet = new Set(myConvocados.filter(p => !excludedPlayerIds.has(p.id)).map(p => p.id));
+    const cleaned: Record<number, string[]> = {};
+    Object.entries(forcedPeriodStarters).forEach(([k, ids]) => {
+      const pNum = Number(k);
+      if (!Number.isFinite(pNum) || !Array.isArray(ids)) return;
+      const gkForP = cleanForcedPeriodGkIds[pNum];
+      const filtered = ids.filter(id => validAllSet.has(id) && id !== gkForP).slice(0, 4);
+      if (filtered.length > 0) cleaned[pNum] = filtered;
+    });
+    return cleaned;
+  }, [forcedPeriodStarters, myConvocados, excludedPlayerIds, cleanForcedPeriodGkIds]);
+
+  const currentPeriodManualIds = cleanForcedPeriodStarters[activePickerPeriod] || null;
+
+  const handleAssignPlayerInStarterPicker = (playerId: string) => {
+    const currentGk = cleanForcedPeriodGkIds[activePickerPeriod] || effectiveActivePeriodGkId || '';
+    const isGk = currentGk === playerId;
+    const currentField = cleanForcedPeriodStarters[activePickerPeriod] || null;
+
+    if (starterPickerSlot === 'GK') {
+      if (isGk && cleanForcedPeriodGkIds[activePickerPeriod]) {
+        // Clear explicit GK selection
+        setForcedPeriodGkIds(prev => {
+          const copy = { ...prev };
+          delete copy[activePickerPeriod];
+          return copy;
+        });
+        return;
+      }
+      // Assign player to GK; if they were in field starters, swap with previous GK cleanly
+      setForcedPeriodGkIds(prev => ({ ...prev, [activePickerPeriod]: playerId }));
+      setForcedPeriodStarters(prev => {
+        const existing = prev[activePickerPeriod];
+        if (!existing || !existing.includes(playerId)) return prev;
+        const idx = existing.indexOf(playerId);
+        const next = [...existing];
+        if (currentGk && currentGk !== playerId) {
+          next[idx] = currentGk;
+        } else {
+          next.splice(idx, 1);
+        }
+        if (next.length === 0) {
+          const copy = { ...prev };
+          delete copy[activePickerPeriod];
+          return copy;
+        }
+        return { ...prev, [activePickerPeriod]: next };
+      });
+      setStarterPickerSlot('FIELD');
+      return;
+    }
+
+    // starterPickerSlot === 'FIELD'
+    // If clicking the current GK while in field mode, move them out of GK into field starters
+    if (isGk) {
+      setForcedPeriodGkIds(prev => {
+        const copy = { ...prev };
+        delete copy[activePickerPeriod];
+        return copy;
+      });
+      setForcedPeriodStarters(prev => {
+        const existing = prev[activePickerPeriod];
+        if (!existing) {
+          const periodFirstStep = rotationSchedule.find(s => s.period === activePickerPeriod);
+          const autoFour = (periodFirstStep?.onPitch?.slice(0, 4) || []).filter(id => id !== playerId);
+          if (autoFour.length < 4) return { ...prev, [activePickerPeriod]: [...autoFour, playerId] };
+          return prev;
+        }
+        if (existing.includes(playerId) || existing.length >= 4) return prev;
+        return { ...prev, [activePickerPeriod]: [...existing, playerId] };
+      });
+      return;
+    }
+
+    const validSet = new Set(allPickerConvocados.map(p => p.id).filter(id => id !== cleanForcedPeriodGkIds[activePickerPeriod]));
+    setForcedPeriodStarters(prev => {
+      const existing = prev[activePickerPeriod];
+      if (!existing) {
+        const periodFirstStep = rotationSchedule.find(s => s.period === activePickerPeriod);
+        const autoFour = (periodFirstStep?.onPitch?.slice(0, 4) || []).filter(id => validSet.has(id));
+        if (autoFour.includes(playerId)) {
+          const next = autoFour.filter(id => id !== playerId);
+          if (next.length === 0) {
+            const copy = { ...prev };
+            delete copy[activePickerPeriod];
+            return copy;
+          }
+          return { ...prev, [activePickerPeriod]: next };
+        }
+        return { ...prev, [activePickerPeriod]: [playerId] };
+      }
+      const base = existing.filter(id => validSet.has(id));
+      if (base.includes(playerId)) {
+        const next = base.filter(id => id !== playerId);
+        if (next.length === 0) {
+          const copy = { ...prev };
+          delete copy[activePickerPeriod];
+          return copy;
+        }
+        return { ...prev, [activePickerPeriod]: next };
+      }
+      if (base.length >= 4) return prev;
+      return { ...prev, [activePickerPeriod]: [...base, playerId] };
+    });
+  };
+
+  const handleToggleForcedStarter = (playerId: string) => {
+    handleAssignPlayerInStarterPicker(playerId);
+  };
 
   // Matched cycle and entries calculation:
   // Si en cada cambio salen X jugadores cada 'changeInterval':
@@ -409,384 +661,88 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
 
   // Generate the clean schedule where substitutions happen according to changeInterval and balance Fuerza
   const rotationSchedule = useMemo(() => {
-    if (N < 4) return [];
-
-    interface ShiftStep {
-      timeStart: number;
-      timeEnd: number;
-      onPitch: string[];
-      offPitch: string[];
-      isPeriodBoundary?: boolean;
-      leaving?: string[];
-      entering?: string[];
-      pitchStrengthTotal: number;
-      pitchStrengthAverage: number;
-      tacticalCost: number;
-      formationQuality: 'OFFICIAL' | 'ALTERNATIVE' | 'IMPROVISED';
-      roleAssignments: Record<string, { role: PlayerPosition; isSecondary: boolean; matchType: 'OFFICIAL' | 'ALTERNATIVE' | 'LIBRE' | 'UNNATURAL' }>;
-    }
-
-    const steps: ShiftStep[] = [];
-    const playerLabels = activeFieldPlayers.map(p => String(p.number));
-    const interval = rotationStats.changeInterval;
-
-    if (interval <= 0) return [];
-
-    // Track entries (stints), time played, continuous minutes in current stint, and player info
-    const entriesCount: Record<string, number> = {};
-    const timePlayed: Record<string, number> = {};
-    const currentStintMinutes: Record<string, number> = {};
-    const strengthByNum: Record<string, number> = {};
-    const playerByNum: Record<string, typeof activeFieldPlayers[0]> = {};
-
+    const strengthById: Record<string, number> = {};
     activeFieldPlayers.forEach(p => {
-      const numStr = String(p.number);
-      entriesCount[numStr] = 0;
-      timePlayed[numStr] = 0;
-      currentStintMinutes[numStr] = 0;
-      strengthByNum[numStr] = getEffectiveStrength(p.id);
-      playerByNum[numStr] = p;
+      strengthById[p.id] = getEffectiveStrength(p.id);
     });
+    const fullForcedPeriods: Record<number, string[]> = {};
+    Object.entries(cleanForcedPeriodStarters).forEach(([k, ids]) => {
+      if (ids.length === 4) fullForcedPeriods[Number(k)] = ids;
+    });
+    return computeRotationSchedule({
+      activeFieldPlayers,
+      intervalMinutes: rotationStats.changeInterval,
+      periodDuration,
+      periods,
+      baseMethodX: X,
+      autoAdjustSwapCount,
+      strengthById,
+      forcedInitialStarters: fullForcedPeriods[1],
+      forcedPeriodStarters: Object.keys(fullForcedPeriods).length > 0 ? fullForcedPeriods : undefined
+    });
+  }, [activeFieldPlayers, rotationStats.changeInterval, periodDuration, periods, X, autoAdjustSwapCount, strengthOverrides, secondaryPositionOverrides, players, cleanForcedPeriodStarters]);
 
-    // Helper combinations
-    function getCombinations<T>(arr: T[], k: number): T[][] {
-      if (k === 0) return [[]];
-      if (arr.length === 0) return [];
-      const head = arr[0];
-      const tail = arr.slice(1);
-      const withHead = getCombinations(tail, k - 1).map(c => [head, ...c]);
-      const withoutHead = getCombinations(tail, k);
-      return [...withHead, ...withoutHead];
+  const effectiveStarterIds = useMemo(() => {
+    if (cleanForcedPeriodStarters[1]?.length === 4) {
+      return cleanForcedPeriodStarters[1];
     }
+    return rotationSchedule[0]?.onPitch?.slice(0, 4) || [];
+  }, [cleanForcedPeriodStarters, rotationSchedule]);
 
-    // Formación táctica estándar fútbol sala (1-2-1): 1 Cierre, 2 Alas, 1 Pívot
-    const FORMATION_TARGETS: PlayerPosition[] = ['FIXO', 'ALA', 'ALA', 'PIVO'];
+  const effectiveActivePeriodStarterIds = useMemo(() => {
+    if (currentPeriodManualIds && currentPeriodManualIds.length === 4) {
+      return currentPeriodManualIds;
+    }
+    const step = rotationSchedule.find(s => s.period === activePickerPeriod);
+    return step?.onPitch?.slice(0, 4) || [];
+  }, [currentPeriodManualIds, rotationSchedule, activePickerPeriod]);
 
-    // 24 permutaciones para 4 jugadores
-    const PERM_4 = [
-      [0, 1, 2, 3], [0, 1, 3, 2], [0, 2, 1, 3], [0, 2, 3, 1], [0, 3, 1, 2], [0, 3, 2, 1],
-      [1, 0, 2, 3], [1, 0, 3, 2], [1, 2, 0, 3], [1, 2, 3, 0], [1, 3, 0, 2], [1, 3, 2, 0],
-      [2, 0, 1, 3], [2, 0, 3, 1], [2, 1, 0, 3], [2, 1, 3, 0], [2, 3, 0, 1], [2, 3, 1, 0],
-      [3, 0, 1, 2], [3, 0, 2, 1], [3, 1, 0, 2], [3, 1, 2, 0], [3, 2, 0, 1], [3, 2, 1, 0]
-    ];
-
-    // Evalúa la idoneidad táctica de 4 jugadores en pista para cumplir 1 Cierre, 2 Alas y 1 Pívot
-    // Un jugador solo puede ocupar un máximo de DOS posiciones: Oficial y Alternativa.
-    // Posición oficial: coste 0 (se muestra en VERDE)
-    // Posición alternativa: coste 0.2 (se muestra en AZUL)
-    // Posición Libre: coste 0.5 - 0.8
-    // Posición no autorizada (3ª posición): coste prohibitivo 10000.0 (se marca como alternativa / AZUL si se da algún caso extremo)
-    const evaluateTacticalFormation = (pitchNums: string[]) => {
-      if (pitchNums.length !== 4) {
-        return {
-          tacticalCost: 999,
-          formationQuality: 'IMPROVISED' as const,
-          assignments: {} as Record<string, { role: PlayerPosition; isSecondary: boolean; matchType: 'OFFICIAL' | 'ALTERNATIVE' | 'LIBRE' | 'UNNATURAL' }>
-        };
-      }
-
-      let bestTotalCost = Infinity;
-      let bestPerm = PERM_4[0];
-      let bestSlotMatches: { role: PlayerPosition; isSecondary: boolean; matchType: 'OFFICIAL' | 'ALTERNATIVE' | 'LIBRE' | 'UNNATURAL' }[] = [];
-
-      for (const perm of PERM_4) {
-        let permCost = 0;
-        const currentSlotMatches: { role: PlayerPosition; isSecondary: boolean; matchType: 'OFFICIAL' | 'ALTERNATIVE' | 'LIBRE' | 'UNNATURAL' }[] = [];
-
-        for (let slot = 0; slot < 4; slot++) {
-          const targetRole = FORMATION_TARGETS[slot];
-          const player = playerByNum[pitchNums[perm[slot]]];
-          const primary = player?.position;
-          const secondary = player?.secondaryPosition;
-
-          if (primary === targetRole) {
-            permCost += 0;
-            currentSlotMatches.push({ role: targetRole, isSecondary: false, matchType: 'OFFICIAL' });
-          } else if (secondary === targetRole) {
-            permCost += 0.2;
-            currentSlotMatches.push({ role: targetRole, isSecondary: true, matchType: 'ALTERNATIVE' });
-          } else if (primary === 'LIBRE') {
-            permCost += 0.5;
-            currentSlotMatches.push({ role: targetRole, isSecondary: false, matchType: 'LIBRE' });
-          } else if (secondary === 'LIBRE') {
-            permCost += 0.8;
-            currentSlotMatches.push({ role: targetRole, isSecondary: true, matchType: 'LIBRE' });
-          } else {
-            // Posición fuera de sus 2 posiciones permitidas (oficial y secundaria)
-            permCost += 10000.0;
-            currentSlotMatches.push({ role: targetRole, isSecondary: true, matchType: 'UNNATURAL' });
-          }
-        }
-
-        if (permCost < bestTotalCost) {
-          bestTotalCost = permCost;
-          bestPerm = perm;
-          bestSlotMatches = currentSlotMatches;
-        }
-      }
-
-      const assignments: Record<string, { role: PlayerPosition; isSecondary: boolean; matchType: 'OFFICIAL' | 'ALTERNATIVE' | 'LIBRE' | 'UNNATURAL' }> = {};
-      for (let slot = 0; slot < 4; slot++) {
-        const pNum = pitchNums[bestPerm[slot]];
-        assignments[pNum] = bestSlotMatches[slot];
-      }
-
-      const formationQuality: 'OFFICIAL' | 'ALTERNATIVE' | 'IMPROVISED' =
-        bestTotalCost === 0 ? 'OFFICIAL' : bestTotalCost < 10.0 ? 'ALTERNATIVE' : 'IMPROVISED';
-
-      return {
-        tacticalCost: bestTotalCost,
-        formationQuality,
-        assignments
-      };
+  const handleUseInLive = async () => {
+    if (!onSaveScheduledRotation || N < 4 || rotationSchedule.length === 0) return;
+    const swaps = buildSwapsFromSchedule(rotationSchedule, activeFieldPlayers, 'PLAN');
+    const prevEnabled = Boolean(match?.scheduledRotation?.enabled);
+    const savedPeriodStarters: Record<number, string[]> = {};
+    Object.entries(cleanForcedPeriodStarters).forEach(([k, ids]) => {
+      if (ids.length === 4) savedPeriodStarters[Number(k)] = ids;
+    });
+    const savedPeriodGkIds: Record<number, string> = { ...cleanForcedPeriodGkIds };
+    const effectiveInitialGkId = savedPeriodGkIds[1] || effectiveActivePeriodGkId || undefined;
+    if (effectiveInitialGkId && !savedPeriodGkIds[1]) {
+      savedPeriodGkIds[1] = effectiveInitialGkId;
+    }
+    const state: ScheduledRotationState = {
+      enabled: prevEnabled,
+      intervalMinutes: rotationStats.changeInterval,
+      baseMethodX: X,
+      autoAdjustSwapCount,
+      initialStarters: effectiveStarterIds,
+      ...(effectiveInitialGkId ? { initialGkId: effectiveInitialGkId } : {}),
+      ...(Object.keys(savedPeriodStarters).length > 0 ? { periodStarters: savedPeriodStarters } : {}),
+      ...(Object.keys(savedPeriodGkIds).length > 0 ? { periodGkIds: savedPeriodGkIds } : {}),
+      swaps,
+      updatedAt: Date.now()
     };
+    await onSaveScheduledRotation(state, true);
+    onClose();
+  };
 
-    const targetAvgStrength = activeFieldPlayers.reduce((acc, p) => acc + (strengthByNum[String(p.number)] ?? 5), 0) / Math.max(1, N);
-    const targetTotalMinutes = (4 * totalMatchTime) / Math.max(1, N);
-    const minStintDuration = Math.max(0.1, Math.min(interval - 0.05, 3.0));
-
-    let currentOnPitch: string[] = [];
-    let currentBench: string[] = [];
-    let prevOnPitch: string[] = [];
-
-    // Build timeline by periods so period boundaries (halftime) align cleanly
-    for (let p = 0; p < periods; p++) {
-      const pStart = p * periodDuration;
-      const pEnd = (p + 1) * periodDuration;
-
-      // Starter selection per period:
-      // En la 1ª parte: titulares con máxima idoneidad táctica 1-2-1
-      // En la 2ª parte: seleccionar como titulares a los 4 jugadores con MENOS minutos en la 1ª parte, manteniendo la estructura táctica 1-2-1
-      if (p === 0) {
-        let bestStarters = playerLabels.slice(0, 4);
-        if (playerLabels.length >= 4) {
-          const allStartersCombos = getCombinations(playerLabels, 4);
-          let minStarterCost = Infinity;
-          for (const combo of allStartersCombos) {
-            const tacticalEval = evaluateTacticalFormation(combo);
-            const avg = combo.reduce((s, num) => s + (strengthByNum[num] ?? 5), 0) / 4;
-            const diff = Math.abs(avg - targetAvgStrength);
-
-            const cost = (tacticalEval.tacticalCost * 15.0) + (diff * 2.0);
-            if (cost < minStarterCost) {
-              minStarterCost = cost;
-              bestStarters = combo;
-            }
-          }
-        }
-        currentOnPitch = [...bestStarters];
-        currentBench = playerLabels.filter(num => !bestStarters.includes(num));
-        currentOnPitch.forEach(num => {
-          entriesCount[num] = 1;
-          currentStintMinutes[num] = 0;
-        });
-      } else {
-        // Period 2+ (2ª parte):
-        // Se eligen titulares priorizando a quienes menos minutos han jugado en la 1ª parte
-        const allCombos = getCombinations(playerLabels, 4);
-        let bestScore = Infinity;
-        let bestStarters = playerLabels.slice(0, 4);
-
-        for (const combo of allCombos) {
-          const evalT = evaluateTacticalFormation(combo);
-          const timeSum = combo.reduce((s, num) => s + (timePlayed[num] || 0), 0);
-          const avg = combo.reduce((s, num) => s + (strengthByNum[num] ?? 5), 0) / 4;
-          const diff = Math.abs(avg - targetAvgStrength);
-
-          const score = (timeSum * 20.0) + (evalT.tacticalCost * 5.0) + (diff * 2.0);
-          if (score < bestScore) {
-            bestScore = score;
-            bestStarters = combo;
-          }
-        }
-
-        currentOnPitch = [...bestStarters];
-        currentBench = playerLabels.filter(num => !bestStarters.includes(num));
-        playerLabels.forEach(num => {
-          if (bestStarters.includes(num)) {
-            entriesCount[num] = (entriesCount[num] || 0) + 1;
-          }
-          currentStintMinutes[num] = 0;
-        });
-      }
-
-      let curTime = pStart;
-      let maxStepsInPeriod = 60;
-      while (curTime < pEnd - 0.01 && maxStepsInPeriod > 0) {
-        maxStepsInPeriod--;
-        let nextTime = curTime + interval;
-        if (nextTime > pEnd - 1.2) {
-          nextTime = pEnd;
-        }
-
-        const isPeriodBoundary = Math.abs(nextTime - pEnd) < 0.01 && p < periods - 1;
-        const stepDuration = Math.max(0.1, nextTime - curTime);
-
-        // Add time played and continuous stint minutes
-        currentOnPitch.forEach(num => {
-          timePlayed[num] = (timePlayed[num] || 0) + stepDuration;
-          currentStintMinutes[num] = (currentStintMinutes[num] || 0) + stepDuration;
-        });
-
-        const leaving = prevOnPitch.length > 0 ? prevOnPitch.filter(x => !currentOnPitch.includes(x)) : [];
-        const entering = prevOnPitch.length > 0 ? currentOnPitch.filter(x => !prevOnPitch.includes(x)) : [];
-
-        const pitchStrengthTotal = currentOnPitch.reduce((sum, num) => sum + (strengthByNum[num] ?? 5), 0);
-        const pitchStrengthAverage = Math.round((pitchStrengthTotal / 4) * 10) / 10;
-        const tacticalEval = evaluateTacticalFormation(currentOnPitch);
-
-        steps.push({
-          timeStart: curTime,
-          timeEnd: nextTime,
-          onPitch: [...currentOnPitch],
-          offPitch: [...currentBench],
-          isPeriodBoundary,
-          leaving,
-          entering,
-          pitchStrengthTotal,
-          pitchStrengthAverage,
-          tacticalCost: tacticalEval.tacticalCost,
-          formationQuality: tacticalEval.formationQuality,
-          roleAssignments: tacticalEval.assignments
-        });
-
-        prevOnPitch = [...currentOnPitch];
-
-        const isLastStepOfPeriod = Math.abs(nextTime - pEnd) < 0.01;
-        const remainingInMatch = totalMatchTime - nextTime;
-
-        if (!isLastStepOfPeriod && currentBench.length > 0) {
-          const eligibleToLeave = currentOnPitch.filter(num => (currentStintMinutes[num] || 0) >= minStintDuration - 0.01);
-          const canEnter = remainingInMatch >= minStintDuration - 0.01 || p < periods - 1;
-
-          if (canEnter && eligibleToLeave.length > 0) {
-            const actualSwapCount = Math.min(X, eligibleToLeave.length, currentBench.length);
-            if (actualSwapCount > 0) {
-              const leaverCombos = getCombinations(eligibleToLeave, actualSwapCount);
-              const entererCombos = getCombinations(currentBench, actualSwapCount);
-
-              let bestPair: { leavers: string[]; enterers: string[] } = {
-                leavers: leaverCombos[0],
-                enterers: entererCombos[0]
-              };
-              let bestCost = Infinity;
-
-              for (const L of leaverCombos) {
-                for (const E of entererCombos) {
-                  const hypPitch = currentOnPitch.filter(num => !L.includes(num)).concat(E);
-                  const hypTactical = evaluateTacticalFormation(hypPitch);
-                  const hypAvg = hypPitch.reduce((acc, num) => acc + (strengthByNum[num] ?? 5), 0) / 4;
-                  const balanceDiff = Math.abs(hypAvg - targetAvgStrength);
-
-                  // Projected total time for all N players
-                  const totalProjectedTimeAll = playerLabels.reduce((sum, num) => {
-                    return sum + (timePlayed[num] || 0) + (hypPitch.includes(num) ? stepDuration : 0);
-                  }, 0);
-                  const avgProjectedTime = totalProjectedTimeAll / Math.max(1, N);
-
-                  // 1. Time equity penalty: Variance from expected average time played across squad
-                  let timeEquityPenalty = 0;
-                  let maxProjTime = -Infinity;
-                  let minProjTime = Infinity;
-                  playerLabels.forEach(num => {
-                    const projectedTime = (timePlayed[num] || 0) + (hypPitch.includes(num) ? stepDuration : 0);
-                    const dev = projectedTime - avgProjectedTime;
-                    timeEquityPenalty += dev * dev;
-                    if (projectedTime > maxProjTime) maxProjTime = projectedTime;
-                    if (projectedTime < minProjTime) minProjTime = projectedTime;
-                  });
-                  const spreadPenalty = (maxProjTime - minProjTime) * 30.0;
-
-                  // 2. Prioridad de entrada: los jugadores con menos minutos entran antes
-                  let enterPriority = 0;
-                  E.forEach(num => {
-                    enterPriority += (timePlayed[num] || 0) * 20.0;
-                  });
-
-                  // 3. Prioridad de salida: los jugadores con más minutos descansan antes
-                  let leavePriority = 0;
-                  L.forEach(num => {
-                    leavePriority -= (timePlayed[num] || 0) * 20.0;
-                  });
-
-                  // 4. Equidad de entradas (stints)
-                  const projectedStints: Record<string, number> = {};
-                  playerLabels.forEach(num => {
-                    projectedStints[num] = (entriesCount[num] || 0) + (E.includes(num) ? 1 : 0);
-                  });
-                  const stintValues = Object.values(projectedStints);
-                  const maxStints = Math.max(...stintValues);
-                  const minStints = Math.min(...stintValues);
-                  const stintEquityPenalty = (maxStints - minStints) * 15.0;
-
-                  // 5. Fatiga por permanencia continua en pista
-                  let stintFatigueBonus = 0;
-                  L.forEach(num => {
-                    stintFatigueBonus -= (currentStintMinutes[num] || 0) * 3.0;
-                  });
-
-                  // 6. Cumplimiento táctico 1-2-1 con posiciones alternativas
-                  const tacticalPenalty = hypTactical.tacticalCost * 6.0;
-
-                  const totalCost = (timeEquityPenalty * 20.0) +
-                    spreadPenalty +
-                    enterPriority +
-                    leavePriority +
-                    stintEquityPenalty +
-                    stintFatigueBonus +
-                    tacticalPenalty +
-                    (balanceDiff * 2.0);
-
-                  if (totalCost < bestCost) {
-                    bestCost = totalCost;
-                    bestPair = { leavers: L, enterers: E };
-                  }
-                }
-              }
-
-              const toLeave = bestPair.leavers;
-              const toEnter = bestPair.enterers;
-
-              // Reset continuous stint minutes for leaving and entering
-              toLeave.forEach(num => {
-                currentStintMinutes[num] = 0;
-              });
-              toEnter.forEach(num => {
-                entriesCount[num] = (entriesCount[num] || 0) + 1;
-                currentStintMinutes[num] = 0;
-              });
-
-              currentOnPitch = currentOnPitch.filter(num => !toLeave.includes(num)).concat(toEnter);
-              currentBench = currentBench.filter(num => !toEnter.includes(num)).concat(toLeave);
-            }
-          }
-        }
-
-        curTime = nextTime;
-      }
-    }
-
-    return steps;
-  }, [N, activeFieldPlayers, rotationStats.changeInterval, periodDuration, periods, X, strengthOverrides, secondaryPositionOverrides, players, totalMatchTime]);
-
-  // Actual summary metrics from generated schedule
+  // Actual summary metrics from generated schedule (keyed by player.id)
   const playerMinutesSummary = useMemo(() => {
     const summary: Record<string, { minutes: number; shiftsCount: number }> = {};
     activeFieldPlayers.forEach(p => {
-      const pNum = String(p.number);
-      summary[pNum] = { minutes: 0, shiftsCount: 0 };
+      summary[p.id] = { minutes: 0, shiftsCount: 0 };
     });
 
     let prevStepPitch: string[] = [];
 
     rotationSchedule.forEach((step, idx) => {
       const duration = step.timeEnd - step.timeStart;
-      step.onPitch.forEach(pNum => {
-        if (summary[pNum]) {
-          summary[pNum].minutes += duration;
+      step.onPitch.forEach(pId => {
+        if (summary[pId]) {
+          summary[pId].minutes += duration;
           // Count distinct entry (turn)
-          if (idx === 0 || !prevStepPitch.includes(pNum)) {
-            summary[pNum].shiftsCount += 1;
+          if (idx === 0 || !prevStepPitch.includes(pId)) {
+            summary[pId].shiftsCount += 1;
           }
         }
       });
@@ -811,6 +767,195 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
     });
     return { official, alternative, improvised, total: rotationSchedule.length };
   }, [rotationSchedule]);
+
+  // Métricas reales obtenidas de la matriz de pista (salidas reales por parte y duración media por turno continuo)
+  const actualRotationMetrics = useMemo(() => {
+    if (rotationSchedule.length === 0 || activeFieldPlayers.length === 0) {
+      return {
+        avgStintDuration: timeOnPitchPerEntry,
+        minEntriesPerPlayer: entriesPerPeriod,
+        maxEntriesPerPlayer: entriesPerPeriod,
+        hasShortBlocksRule: changeInterval <= 3.51
+      };
+    }
+
+    const stints: number[] = [];
+    const activeStart: Record<string, number> = {};
+    const totalEntriesByPlayer: Record<string, number> = {};
+    activeFieldPlayers.forEach(p => { totalEntriesByPlayer[p.id] = 0; });
+
+    let prevPitch: string[] = [];
+    rotationSchedule.forEach((step, idx) => {
+      const prevStep = idx > 0 ? rotationSchedule[idx - 1] : null;
+      const isNewPeriod = Boolean(prevStep?.isPeriodBoundary);
+
+      if (isNewPeriod && prevStep) {
+        // Cerrar estancias de la parte anterior
+        prevPitch.forEach(id => {
+          if (activeStart[id] !== undefined) {
+            stints.push(prevStep.timeEnd - activeStart[id]);
+            delete activeStart[id];
+          }
+        });
+        prevPitch = [];
+      }
+
+      prevPitch.forEach(id => {
+        if (!step.onPitch.includes(id) && activeStart[id] !== undefined) {
+          stints.push(step.timeStart - activeStart[id]);
+          delete activeStart[id];
+        }
+      });
+
+      step.onPitch.forEach(id => {
+        if (!prevPitch.includes(id)) {
+          activeStart[id] = step.timeStart;
+          totalEntriesByPlayer[id] = (totalEntriesByPlayer[id] || 0) + 1;
+        }
+      });
+
+      if (idx === rotationSchedule.length - 1) {
+        step.onPitch.forEach(id => {
+          if (activeStart[id] !== undefined) {
+            stints.push(step.timeEnd - activeStart[id]);
+            delete activeStart[id];
+          }
+        });
+      }
+
+      prevPitch = step.onPitch;
+    });
+
+    const avgStintDuration = stints.length > 0 ? stints.reduce((a, b) => a + b, 0) / stints.length : timeOnPitchPerEntry;
+    const perPeriodVals = activeFieldPlayers.map(p => (totalEntriesByPlayer[p.id] || 0) / Math.max(1, periods));
+    return {
+      avgStintDuration,
+      minEntriesPerPlayer: Math.min(...perPeriodVals),
+      maxEntriesPerPlayer: Math.max(...perPeriodVals),
+      hasShortBlocksRule: changeInterval <= 3.51
+    };
+  }, [rotationSchedule, activeFieldPlayers, periods, changeInterval, timeOnPitchPerEntry, entriesPerPeriod]);
+
+  // Informe sencillo de cambios derivado directamente de rotationSchedule (exactamente los mismos cambios que la Matriz de Pista)
+  const changeLogByPeriod = useMemo(() => {
+    const playerMap = new Map(activeFieldPlayers.map(p => [p.id, p]));
+    const shortRole = (role?: string) =>
+      role === 'FIXO' ? 'Cie' : role === 'ALA' ? 'Ala' : role === 'PIVO' ? 'Piv' : (role || 'Lib');
+
+    const getPermutations = (n: number): number[][] => {
+      if (n <= 1) return [[0]];
+      const res: number[][] = [];
+      const arr = Array.from({ length: n }, (_, i) => i);
+      const permute = (l: number) => {
+        if (l === n - 1) {
+          res.push([...arr]);
+          return;
+        }
+        for (let i = l; i < n; i++) {
+          [arr[l], arr[i]] = [arr[i], arr[l]];
+          permute(l + 1);
+          [arr[l], arr[i]] = [arr[i], arr[l]];
+        }
+      };
+      permute(0);
+      return res;
+    };
+
+    type ChangeRow = {
+      timeFormatted: string;
+      timeStart: number;
+      outId: string;
+      outLabel: string;
+      outRole: string;
+      inId: string;
+      inLabel: string;
+      inRole: string;
+    };
+
+    type PeriodChangesGroup = {
+      periodNumber: number;
+      startTimeFormatted: string;
+      starters: Array<{ id: string; label: string; role: string }>;
+      swaps: ChangeRow[];
+    };
+
+    const groups: PeriodChangesGroup[] = [];
+    let currentGroup: PeriodChangesGroup | null = null;
+
+    rotationSchedule.forEach((step, idx) => {
+      const prevStep = idx > 0 ? rotationSchedule[idx - 1] : null;
+      const isStartOfPeriod = idx === 0 || Boolean(prevStep?.isPeriodBoundary);
+
+      if (isStartOfPeriod) {
+        const periodNumber = Math.floor(step.timeStart / Math.max(1, periodDuration)) + 1;
+        const starters = step.onPitch.map(id => {
+          const p = playerMap.get(id);
+          const role = step.roleAssignments?.[id]?.role || p?.position;
+          return {
+            id,
+            label: p ? `#${p.number} ${p.name}` : id,
+            role: shortRole(role)
+          };
+        });
+        currentGroup = {
+          periodNumber,
+          startTimeFormatted: formatMinutes(step.timeStart),
+          starters,
+          swaps: []
+        };
+        groups.push(currentGroup);
+        return;
+      }
+
+      if (!prevStep || !currentGroup) return;
+      const leavingIds = prevStep.onPitch.filter(id => !step.onPitch.includes(id));
+      const enteringIds = step.onPitch.filter(id => !prevStep.onPitch.includes(id));
+      if (leavingIds.length === 0 || enteringIds.length === 0) return;
+
+      // Emparejar cada jugador que sale con el que entra en el mismo rol táctico (si hay varios cambios a la vez)
+      const pairCount = Math.min(leavingIds.length, enteringIds.length);
+      let bestPerm = Array.from({ length: pairCount }, (_, i) => i);
+      if (pairCount > 1 && pairCount <= 4) {
+        const perms = getPermutations(enteringIds.length);
+        let bestMatches = -1;
+        for (const perm of perms) {
+          let matches = 0;
+          for (let i = 0; i < pairCount; i++) {
+            const outRole = prevStep.roleAssignments?.[leavingIds[i]]?.role || playerMap.get(leavingIds[i])?.position;
+            const inRole = step.roleAssignments?.[enteringIds[perm[i]]]?.role || playerMap.get(enteringIds[perm[i]])?.position;
+            if (outRole === inRole) matches++;
+          }
+          if (matches > bestMatches) {
+            bestMatches = matches;
+            bestPerm = perm;
+          }
+        }
+      }
+
+      const timeFormatted = formatMinutes(step.timeStart);
+      for (let i = 0; i < pairCount; i++) {
+        const outId = leavingIds[i];
+        const inId = enteringIds[bestPerm[i]];
+        const outPlayer = playerMap.get(outId);
+        const inPlayer = playerMap.get(inId);
+        const outRole = shortRole(prevStep.roleAssignments?.[outId]?.role || outPlayer?.position);
+        const inRole = shortRole(step.roleAssignments?.[inId]?.role || inPlayer?.position);
+
+        currentGroup.swaps.push({
+          timeFormatted,
+          timeStart: step.timeStart,
+          outId,
+          outLabel: outPlayer ? `#${outPlayer.number} ${outPlayer.name}` : outId,
+          outRole,
+          inId,
+          inLabel: inPlayer ? `#${inPlayer.number} ${inPlayer.name}` : inId,
+          inRole
+        });
+      }
+    });
+
+    return groups;
+  }, [rotationSchedule, activeFieldPlayers, periodDuration]);
 
   // Copy plan summary to clipboard
   const handleCopyPlan = () => {
@@ -948,8 +1093,7 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
 
       // Matrix Table Rows
       const tableBody = activeFieldPlayers.map(p => {
-        const pNum = String(p.number);
-        const stats = playerMinutesSummary[pNum] || { minutes: totalTimePerPlayer, shiftsCount: totalEntries };
+        const stats = playerMinutesSummary[p.id] || { minutes: totalTimePerPlayer, shiftsCount: totalEntries };
         const primaryLabel = POSITION_LABELS[p.position || ''] || p.position || 'Libre';
         const secondaryLabel = p.secondaryPosition ? ` (+${POSITION_LABELS[p.secondaryPosition] || p.secondaryPosition})` : '';
 
@@ -959,9 +1103,9 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
           `${primaryLabel}${secondaryLabel}`,
           `${getEffectiveStrength(p.id)}`,
           ...rotationSchedule.map(step => {
-            const isOnPitch = step.onPitch.includes(pNum);
+            const isOnPitch = step.onPitch.includes(p.id);
             if (!isOnPitch) return '—';
-            const roleInfo = step.roleAssignments?.[pNum];
+            const roleInfo = step.roleAssignments?.[p.id];
             const activeRole = roleInfo?.role || p.position;
             const roleDisplay = activeRole === 'FIXO' ? 'Cie' : activeRole === 'ALA' ? 'Ala' : activeRole === 'PIVO' ? 'Piv' : (activeRole || 'Lib');
             return roleDisplay;
@@ -1033,14 +1177,19 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
               const step = rotationSchedule[stepColIndex];
               const player = activeFieldPlayers[row.index];
               if (player) {
-                const pNum = String(player.number);
-                const isOnPitch = step.onPitch.includes(pNum);
-                const roleInfo = step.roleAssignments?.[pNum];
+                const isOnPitch = step.onPitch.includes(player.id);
+                const roleInfo = step.roleAssignments?.[player.id];
                 const activeRole = roleInfo?.role || player.position;
-                const isAlt = Boolean(roleInfo?.isSecondary) || (activeRole !== player.position);
+                const isUnnatural = roleInfo?.matchType === 'UNNATURAL';
+                const isAlt = !isUnnatural && (Boolean(roleInfo?.isSecondary) || (activeRole !== normalizePlayerPosition(player.position)));
 
                 if (isOnPitch) {
-                  if (isAlt) {
+                  if (isUnnatural) {
+                    // Soft amber warning when forced outside player's official/alternative positions
+                    cell.styles.fillColor = [254, 243, 199]; // amber-100
+                    cell.styles.textColor = [180, 83, 9]; // amber-700
+                    cell.styles.fontStyle = 'bold';
+                  } else if (isAlt) {
                     // Soft blue for alternative position
                     cell.styles.fillColor = [219, 234, 254]; // blue-100
                     cell.styles.textColor = [29, 78, 216]; // blue-700
@@ -1081,19 +1230,25 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
       doc.text('Posición Oficial (Cie / Ala / Piv)', 20, finalY + 6.5);
 
       doc.setFillColor(219, 234, 254);
-      doc.rect(72, finalY + 4, 4, 3, 'F');
+      doc.rect(68, finalY + 4, 4, 3, 'F');
       doc.setTextColor(29, 78, 216);
       doc.setFont('helvetica', 'bold');
-      doc.text('Posición Alternativa (Cie / Ala / Piv)', 78, finalY + 6.5);
+      doc.text('Posición Alternativa', 74, finalY + 6.5);
+
+      doc.setFillColor(254, 243, 199);
+      doc.rect(108, finalY + 4, 4, 3, 'F');
+      doc.setTextColor(180, 83, 9);
+      doc.setFont('helvetica', 'bold');
+      doc.text('Fuera de posición', 114, finalY + 6.5);
 
       doc.setTextColor(148, 163, 184);
       doc.setFont('helvetica', 'normal');
-      doc.text('— : Banquillo', 136, finalY + 6.5);
+      doc.text('— : Banquillo', 146, finalY + 6.5);
 
       doc.setTextColor(100, 116, 139);
       doc.text(
-        'Documento en formato A4 Horizontal con fondo blanco optimizado para impresión directa en papel.',
-        170,
+        'A4 Horizontal optimizado para impresión.',
+        175,
         finalY + 6.5
       );
 
@@ -1101,6 +1256,149 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
       doc.save(`Matriz_Rotacion_${teamNameClean}_A4_Horizontal.pdf`);
     } catch (err) {
       console.error('Error generating PDF:', err);
+    }
+  };
+
+  // Copiar informe sencillo de cambios: incluye los iniciales que entran primero y el orden min - jugador entra - cambiar por - jugador sale
+  const handleCopyChanges = () => {
+    let text = `📋 INFORME DE CAMBIOS — ${myTeam?.name || 'Mi Equipo'}\n`;
+    if (goalkeepers.length > 0) {
+      text += `🧤 Portero(s): ${goalkeepers.map(g => `#${g.number} ${g.name}`).join(', ')}\n`;
+    }
+    text += `⚙️ Intervalo: ${formatMinutes(changeInterval)} | Cambios: ${autoAdjustSwapCount ? `Automático (base ${X})` : `Fijo de ${X}`} | Rueda secuencial\n\n`;
+
+    changeLogByPeriod.forEach(group => {
+      text += `=== ${group.periodNumber}ª PARTE ===\n`;
+      group.starters.forEach(s => {
+        text += `${group.startTimeFormatted} - ${s.label} (${s.role}) - entra inicial\n`;
+      });
+      if (group.swaps.length === 0) {
+        text += `Sin cambios en esta parte.\n`;
+      } else {
+        group.swaps.forEach(sw => {
+          text += `${sw.timeFormatted} - ${sw.inLabel} (${sw.inRole}) - cambiar por - ${sw.outLabel} (${sw.outRole})\n`;
+        });
+      }
+      text += `\n`;
+    });
+
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).catch(err => console.error('Clipboard copy failed:', err));
+    }
+    setCopiedChanges(true);
+    setTimeout(() => setCopiedChanges(false), 2500);
+  };
+
+  // Exportar PDF sencillo A4 Vertical de cambios (fondo blanco, primero quien entra y a la derecha quien sale)
+  const exportChangesPDF = () => {
+    try {
+      const doc = new jsPDF({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: 'a4'
+      });
+
+      const pageWidth = doc.internal.pageSize.getWidth();
+      const pageHeight = doc.internal.pageSize.getHeight();
+      doc.setFillColor(255, 255, 255);
+      doc.rect(0, 0, pageWidth, pageHeight, 'F');
+
+      doc.setFontSize(14);
+      doc.setTextColor(15, 23, 42);
+      doc.setFont('helvetica', 'bold');
+      doc.text('INFORME DE CAMBIOS (MATRIZ DE PISTA)', 14, 15);
+
+      doc.setFontSize(9);
+      doc.setTextColor(71, 85, 105);
+      doc.setFont('helvetica', 'normal');
+      const rivalTeamId = match ? (match.isMyTeamLocal !== false ? match.teamBId : match.teamAId) : null;
+      const rivalTeam = teams.find(t => t.id === rivalTeamId);
+      const gkText = goalkeepers.length > 0 ? ` • Portero(s): ${goalkeepers.map(g => `#${g.number} ${g.name}`).join(', ')}` : '';
+      doc.text(
+        `${myTeam?.name || 'Mi Equipo'}${rivalTeam ? ` vs ${rivalTeam.name}` : ''} • ${N} jugadores de campo${gkText}`,
+        14,
+        21
+      );
+      doc.text(
+        `Intervalo: ${formatMinutes(changeInterval)} • Modo: ${autoAdjustSwapCount ? `Automático (base ${X})` : `Fijo de ${X} jugadores`} • Rueda secuencial • ${periods} partes de ${periodDuration} min`,
+        14,
+        26
+      );
+
+      let cursorY = 32;
+
+      changeLogByPeriod.forEach(group => {
+        if (cursorY > pageHeight - 45) {
+          doc.addPage();
+          cursorY = 16;
+        }
+
+        doc.setFontSize(11);
+        doc.setTextColor(15, 23, 42);
+        doc.setFont('helvetica', 'bold');
+        doc.text(`${group.periodNumber}ª PARTE`, 14, cursorY);
+
+        const starterRows = group.starters.map(s => [
+          group.startTimeFormatted,
+          `${s.label} (${s.role})`,
+          'entra inicial',
+          '—'
+        ]);
+
+        const swapRows = group.swaps.map(sw => [
+          sw.timeFormatted,
+          `${sw.inLabel} (${sw.inRole})`,
+          'cambiar por',
+          `${sw.outLabel} (${sw.outRole})`
+        ]);
+
+        const bodyRows = [...starterRows, ...(swapRows.length > 0 ? swapRows : [['—', 'Sin más cambios', '', '']])];
+
+        autoTable(doc, {
+          startY: cursorY + 3,
+          margin: { left: 14, right: 14 },
+          head: [['MIN', 'JUGADOR ENTRA', '', 'JUGADOR SALE']],
+          body: bodyRows,
+          theme: 'grid',
+          styles: {
+            fontSize: 9.5,
+            cellPadding: 3,
+            valign: 'middle',
+            textColor: [15, 23, 42],
+            lineColor: [203, 213, 225],
+            lineWidth: 0.25
+          },
+          headStyles: {
+            fillColor: [241, 245, 249],
+            textColor: [15, 23, 42],
+            fontStyle: 'bold',
+            fontSize: 8.5,
+            halign: 'center'
+          },
+          columnStyles: {
+            0: { cellWidth: 20, halign: 'center', fontStyle: 'bold' },
+            1: { cellWidth: 66, halign: 'left', textColor: [21, 128, 61], fontStyle: 'bold' },
+            2: { cellWidth: 30, halign: 'center', textColor: [100, 116, 139], fontSize: 8 },
+            3: { cellWidth: 66, halign: 'left', textColor: [185, 28, 28], fontStyle: 'bold' }
+          },
+          didParseCell: (data) => {
+            if (data.section === 'body' && data.row.index < starterRows.length) {
+              data.cell.styles.fillColor = [240, 253, 244]; // emerald-50 highlight for initial entrants
+              if (data.column.index === 3) {
+                data.cell.styles.textColor = [148, 163, 184];
+                data.cell.styles.halign = 'center';
+              }
+            }
+          }
+        });
+
+        cursorY = ((doc as any).lastAutoTable?.finalY || cursorY + 25) + 10;
+      });
+
+      const teamNameClean = (myTeam?.name || 'Equipo').replace(/[^a-zA-Z0-9_-]/g, '_');
+      doc.save(`Informe_Cambios_${teamNameClean}_A4.pdf`);
+    } catch (err) {
+      console.error('Error generating changes PDF:', err);
     }
   };
 
@@ -1131,6 +1429,18 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
           </div>
 
           <div className="flex items-center gap-2">
+            {onSaveScheduledRotation && (
+              <button
+                type="button"
+                onClick={handleUseInLive}
+                disabled={N < 4 || rotationSchedule.length === 0}
+                title="Guardar este plan y los 5 iniciales (1 POR + 4 campo) para Auto Cambios en En Vivo"
+                className="p-1.5 sm:px-3 sm:py-2 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-black rounded-lg sm:rounded-xl transition-all cursor-pointer flex items-center gap-1.5 text-[10px] sm:text-xs font-black uppercase tracking-wider shadow-md shadow-emerald-500/20"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                <span className="hidden sm:inline">{match?.scheduledRotation ? 'Actualizar En Vivo' : 'Usar en En Vivo'}</span>
+              </button>
+            )}
             <button
               onClick={handleCopyPlan}
               title="Copiar resumen del plan"
@@ -1224,6 +1534,170 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
                 </div>
               </div>
             </div>
+
+            {/* Selector de los 5 Iniciales (1 Portero + 4 Campo) por Parte — sin bloqueo por posición */}
+            {allPickerConvocados.length >= 4 && (
+              <div className="p-3 bg-emerald-500/5 border border-emerald-500/25 rounded-xl space-y-2.5" data-testid="starter-picker-panel">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-black text-emerald-300 uppercase tracking-wider">
+                      5 Iniciales ({activePickerPeriod === 1 ? '0:00' : `${activePickerPeriod}ª Parte`})
+                    </span>
+                    {periods > 1 && (
+                      <div className="inline-flex items-center gap-1 bg-zinc-900/90 p-0.5 rounded-lg border border-white/10">
+                        {Array.from({ length: periods }, (_, idx) => idx + 1).map(pNum => {
+                          const hasCustom = cleanForcedPeriodStarters[pNum]?.length === 4 || Boolean(cleanForcedPeriodGkIds[pNum]);
+                          return (
+                            <button
+                              key={`starter-period-tab-${pNum}`}
+                              type="button"
+                              onClick={() => setStarterPickerPeriod(pNum)}
+                              className={cn(
+                                'px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer',
+                                activePickerPeriod === pNum
+                                  ? 'bg-emerald-500 text-black'
+                                  : hasCustom
+                                    ? 'text-emerald-300 hover:bg-white/5'
+                                    : 'text-zinc-400 hover:text-white hover:bg-white/5'
+                              )}
+                            >
+                              {pNum}ª P{hasCustom ? ' •' : ''}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <span className="text-[10px] text-zinc-400">
+                      {starterPickerSlot === 'GK'
+                        ? 'Pulsa cualquier jugador para asignarlo como PORTERO'
+                        : currentPeriodManualIds === null
+                          ? activePickerPeriod === 1
+                            ? 'Selección automática (1-2-1)'
+                            : 'Automático (menos minutos + 1-2-1)'
+                          : currentPeriodManualIds.length === 4
+                            ? '4 de campo fijados manualmente'
+                            : `Elige ${4 - currentPeriodManualIds.length} más (mientras tanto se usa Auto)`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setForcedPeriodStarters(prev => {
+                        const copy = { ...prev };
+                        delete copy[activePickerPeriod];
+                        return copy;
+                      });
+                      setForcedPeriodGkIds(prev => {
+                        const copy = { ...prev };
+                        delete copy[activePickerPeriod];
+                        return copy;
+                      });
+                    }}
+                    className={cn(
+                      'px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider border transition-all cursor-pointer',
+                      currentPeriodManualIds === null && !cleanForcedPeriodGkIds[activePickerPeriod]
+                        ? 'bg-emerald-500 text-black border-emerald-300'
+                        : 'bg-zinc-900 text-zinc-300 border-white/10 hover:text-white hover:bg-zinc-800'
+                    )}
+                  >
+                    Auto (1-2-1)
+                  </button>
+                </div>
+
+                {/* Slot selector: 1 POR + 4 CAMPO */}
+                <div className="flex flex-wrap items-center gap-2">
+                  {(() => {
+                    const activeGkObj = myConvocados.find(p => p.id === (cleanForcedPeriodGkIds[activePickerPeriod] || effectiveActivePeriodGkId));
+                    return (
+                      <button
+                        type="button"
+                        data-testid="calc-slot-gk"
+                        onClick={() => setStarterPickerSlot('GK')}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-black transition-all cursor-pointer',
+                          starterPickerSlot === 'GK'
+                            ? 'bg-amber-500/25 border-amber-400 text-amber-200 ring-2 ring-amber-400/35'
+                            : activeGkObj
+                              ? 'bg-amber-500/10 border-amber-500/35 text-amber-300 hover:bg-amber-500/20'
+                              : 'bg-zinc-900 border-dashed border-amber-500/40 text-amber-300/80 hover:bg-zinc-800'
+                        )}
+                      >
+                        <Shield className="w-3 h-3 shrink-0" />
+                        <span className="uppercase text-[9px] tracking-wider">POR</span>
+                        <span className="text-white font-bold truncate max-w-[110px]">
+                          {activeGkObj ? `#${activeGkObj.number} ${activeGkObj.name.split(' ')[0]}` : 'Elegir'}
+                        </span>
+                      </button>
+                    );
+                  })()}
+                  <button
+                    type="button"
+                    data-testid="calc-slot-field"
+                    onClick={() => setStarterPickerSlot('FIELD')}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-black transition-all cursor-pointer',
+                      starterPickerSlot === 'FIELD'
+                        ? 'bg-emerald-500/25 border-emerald-400 text-emerald-200 ring-2 ring-emerald-400/35'
+                        : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/20'
+                    )}
+                  >
+                    <Users className="w-3 h-3 shrink-0" />
+                    <span className="uppercase text-[9px] tracking-wider">Campo</span>
+                    <span className="font-mono text-white">
+                      {currentPeriodManualIds !== null ? currentPeriodManualIds.length : effectiveActivePeriodStarterIds.length}/4
+                    </span>
+                  </button>
+                </div>
+
+                {/* Unified player list: zero position lockout */}
+                <div className="flex flex-wrap gap-1.5">
+                  {allPickerConvocados.map(p => {
+                    const activeGkId = cleanForcedPeriodGkIds[activePickerPeriod] || effectiveActivePeriodGkId || '';
+                    const isSelectedGk = activeGkId === p.id;
+                    const isManualMode = currentPeriodManualIds !== null;
+                    const isSelectedField = !isSelectedGk && (isManualMode
+                      ? currentPeriodManualIds.includes(p.id)
+                      : effectiveActivePeriodStarterIds.includes(p.id));
+                    const isDisabled = starterPickerSlot === 'FIELD' && isManualMode && !isSelectedField && !isSelectedGk && currentPeriodManualIds.length >= 4;
+                    const normPos = normalizePlayerPosition(p.position);
+                    const hasAltGk = normPos !== 'GK' && Boolean(p.secondaryPosition && normalizePlayerPosition(p.secondaryPosition) === 'GK');
+                    const posLabel = normPos === 'GK' ? 'POR' : normPos === 'FIXO' ? 'CIE' : normPos === 'ALA' ? 'ALA' : normPos === 'PIVO' ? 'PIV' : 'LIB';
+
+                    return (
+                      <button
+                        key={`starter-pick-${activePickerPeriod}-${p.id}`}
+                        type="button"
+                        disabled={isDisabled}
+                        onClick={() => handleToggleForcedStarter(p.id)}
+                        data-starter-id={p.id}
+                        data-assigned-role={isSelectedGk ? 'GK' : isSelectedField ? 'FIELD' : 'NONE'}
+                        aria-pressed={isSelectedGk || isSelectedField}
+                        className={cn(
+                          'inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border text-xs font-bold transition-all cursor-pointer',
+                          isSelectedGk
+                            ? 'bg-amber-400 text-black border-amber-300 shadow-sm shadow-amber-500/20'
+                            : isSelectedField
+                              ? isManualMode
+                                ? 'bg-emerald-500 text-black border-emerald-300 shadow-sm shadow-emerald-500/20'
+                                : 'bg-emerald-500/20 text-emerald-200 border-emerald-500/40'
+                              : 'bg-zinc-900/80 text-zinc-400 border-white/10 hover:text-white hover:bg-zinc-800',
+                          isDisabled && 'opacity-35 cursor-not-allowed'
+                        )}
+                      >
+                        {isSelectedGk && <Shield className="w-3 h-3 shrink-0 fill-current" />}
+                        <span className={cn('font-black', (isSelectedGk || (isSelectedField && isManualMode)) ? 'text-black' : posLabel === 'POR' ? 'text-amber-400' : 'text-emerald-400')}>
+                          #{p.number}
+                        </span>
+                        <span className="truncate max-w-[90px]">{p.name}</span>
+                        <span className={cn('text-[9px] font-black uppercase opacity-80')}>
+                          {posLabel}{hasAltGk ? '/POR' : ''}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Lista de dorsales, nombres y fuerza interactiva */}
             <div className="flex flex-wrap gap-1.5 pt-1">
@@ -1570,19 +2044,46 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
 
               {/* VARIABLE 3: Método unificado para todo el partido (cambios de 1, 2, 3 o 4) */}
               <div className="pt-4 border-t border-white/5 space-y-2">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
                     <label className="text-xs font-black text-white uppercase tracking-wider flex items-center gap-2">
                       <ArrowLeftRight className="w-4 h-4 text-emerald-400" />
-                      3. Método Unificado para Todo el Partido
+                      3. Método de Cambio {autoAdjustSwapCount ? '(Preferencia Base)' : '(Fijo)'}
                     </label>
                     <p className="text-[11px] text-zinc-400 mt-0.5">
-                      Número constante de jugadores cambiados en cada sustitución
+                      {autoAdjustSwapCount
+                        ? 'En modo automático puede variar el nº de cambios por ventana para respetar 2 bloques seguidos en 3:00/3:30 y cuadrar tiempos.'
+                        : 'Número constante de jugadores cambiados en cada sustitución.'}
                     </p>
                   </div>
-                  <span className="text-xs text-emerald-400 font-bold hidden sm:inline font-mono">
-                    {X} {X === 1 ? 'jugador' : 'jugadores'} por cambio
-                  </span>
+                  <div className="flex items-center gap-2 self-start sm:self-center">
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={autoAdjustSwapCount}
+                      aria-label="Ajuste automático del número de cambios"
+                      onClick={() => setAutoAdjustSwapCount(prev => !prev)}
+                      className={cn(
+                        "flex items-center gap-2 px-2.5 py-1.5 rounded-xl border text-[10px] font-black uppercase tracking-wider transition-all cursor-pointer shrink-0",
+                        autoAdjustSwapCount
+                          ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                          : "bg-zinc-900 border-white/10 text-zinc-400 hover:text-zinc-200"
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "w-7 h-4 rounded-full p-0.5 transition-colors flex items-center",
+                          autoAdjustSwapCount ? "bg-emerald-500 justify-end" : "bg-zinc-700 justify-start"
+                        )}
+                      >
+                        <span className="w-3 h-3 rounded-full bg-white shadow-sm block" />
+                      </span>
+                      <span>Auto</span>
+                    </button>
+                    <span className="text-xs text-emerald-400 font-bold hidden sm:inline font-mono">
+                      Base: {X}
+                    </span>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -1712,41 +2213,56 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
                   <div className="flex items-center gap-2.5">
                     <Clock className="w-4 h-4 text-amber-400 shrink-0" />
                     <span className="text-zinc-300">
-                      <strong className="text-white">Regla de Permanencia:</strong> Intervalos de <strong>{formatMinutes(rotationStats.changeInterval)}</strong> por turno. El cálculo aprovecha las posiciones alternativas para garantizar que todos los jugadores jueguen minutos homogéneos.
+                      <strong className="text-white">Regla de Permanencia:</strong>{' '}
+                      {actualRotationMetrics.hasShortBlocksRule
+                        ? <>Intervalos de <strong>{formatMinutes(rotationStats.changeInterval)}</strong> agrupados en salidas de <strong>2 bloques seguidos ({formatMinutes(rotationStats.changeInterval * 2)})</strong> siempre que cuadre con los minutos y la táctica 1-2-1.</>
+                        : <>Intervalos de <strong>{formatMinutes(rotationStats.changeInterval)}</strong> por turno. El cálculo aprovecha las posiciones alternativas para garantizar que todos los jugadores jueguen minutos homogéneos.</>}
                     </span>
                   </div>
                   <div className="text-amber-400 font-bold text-[10px] shrink-0 font-mono px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/30">
-                    {formatMinutes(rotationStats.changeInterval)} / salida
+                    ~{formatMinutes(actualRotationMetrics.avgStintDuration)} / salida
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* 4. PESTAÑAS: RESUMEN POR JUGADOR / MATRIZ DE PISTA */}
+            {/* 4. PESTAÑAS: RESUMEN POR JUGADOR / MATRIZ DE PISTA / INFORME DE CAMBIOS */}
             <div className="flex bg-zinc-800/70 p-1 rounded-2xl border border-white/10 gap-1">
               <button
                 onClick={() => setActiveTab('OVERVIEW')}
                 className={cn(
-                  "flex-1 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5",
+                  "flex-1 py-2.5 px-2 rounded-xl text-[11px] sm:text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5",
                   activeTab === 'OVERVIEW'
                     ? "bg-emerald-500 text-black shadow-md"
                     : "text-zinc-400 hover:text-white hover:bg-white/5"
                 )}
               >
-                <Sliders className="w-3.5 h-3.5" />
-                <span>Resumen por Jugador</span>
+                <Sliders className="w-3.5 h-3.5 shrink-0" />
+                <span>Resumen</span>
               </button>
               <button
                 onClick={() => setActiveTab('SCHEDULE')}
                 className={cn(
-                  "flex-1 py-2.5 rounded-xl text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5",
+                  "flex-1 py-2.5 px-2 rounded-xl text-[11px] sm:text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5",
                   activeTab === 'SCHEDULE'
                     ? "bg-emerald-500 text-black shadow-md"
                     : "text-zinc-400 hover:text-white hover:bg-white/5"
                 )}
               >
-                <Users className="w-3.5 h-3.5" />
+                <Users className="w-3.5 h-3.5 shrink-0" />
                 <span>Matriz de Pista</span>
+              </button>
+              <button
+                onClick={() => setActiveTab('CHANGES')}
+                className={cn(
+                  "flex-1 py-2.5 px-2 rounded-xl text-[11px] sm:text-xs font-black uppercase tracking-wider transition-all cursor-pointer flex items-center justify-center gap-1.5",
+                  activeTab === 'CHANGES'
+                    ? "bg-emerald-500 text-black shadow-md"
+                    : "text-zinc-400 hover:text-white hover:bg-white/5"
+                )}
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5 shrink-0" />
+                <span>Cambios</span>
               </button>
             </div>
 
@@ -1848,16 +2364,19 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
                       Matriz de Turnos: 4 en Pista (Cie / Ala / Piv) vs Banquillo (—)
                     </span>
                     <span className="text-[10px] text-zinc-400 font-medium">
-                      Posición en cada turno: <strong className="text-emerald-400">Verde</strong> = Posición Oficial • <strong className="text-blue-400">Azul</strong> = Posición Alternativa
+                      Posición en cada turno: <strong className="text-emerald-400">Verde</strong> = Oficial • <strong className="text-blue-400">Azul</strong> = Alternativa • <strong className="text-amber-400">Ámbar</strong> = Fuera de posición
                     </span>
                   </div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <div className="flex items-center gap-2 text-[10px] font-bold text-zinc-400 shrink-0 flex-wrap">
                       <span className="flex items-center gap-1.5">
-                        <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">Cie / Ala / Piv</span> Posición Oficial
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-emerald-500/20 text-emerald-400 border border-emerald-500/30">Cie / Ala / Piv</span> Oficial
                       </span>
                       <span className="flex items-center gap-1.5">
-                        <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-blue-500/20 text-blue-300 border border-blue-500/30">Cie / Ala / Piv</span> Posición Alternativa
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-blue-500/20 text-blue-300 border border-blue-500/30">Cie / Ala / Piv</span> Alternativa
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        <span className="px-1.5 py-0.5 rounded text-[9px] font-black bg-amber-500/20 text-amber-300 border border-amber-500/40">Cie / Ala / Piv</span> Fuera pos.
                       </span>
                       <span className="flex items-center gap-1">
                         <span className="text-zinc-600 font-mono font-bold">—</span> Banquillo
@@ -1924,8 +2443,7 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
                       </thead>
                       <tbody>
                         {activeFieldPlayers.map((p) => {
-                          const pNum = String(p.number);
-                          const stats = playerMinutesSummary[pNum] || { minutes: totalTimePerPlayer, shiftsCount: totalEntries };
+                          const stats = playerMinutesSummary[p.id] || { minutes: totalTimePerPlayer, shiftsCount: totalEntries };
 
                           return (
                             <tr key={p.id} className="border-b border-white/5 hover:bg-white/5 transition-colors">
@@ -1946,10 +2464,11 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
                               </td>
 
                               {rotationSchedule.map((step, sIdx) => {
-                                const isOnPitch = step.onPitch.includes(pNum);
-                                const roleInfo = step.roleAssignments?.[pNum];
+                                const isOnPitch = step.onPitch.includes(p.id);
+                                const roleInfo = step.roleAssignments?.[p.id];
                                 const activeRole = roleInfo?.role || p.position;
-                                const isAlt = Boolean(roleInfo?.isSecondary) || (activeRole !== p.position);
+                                const isUnnatural = roleInfo?.matchType === 'UNNATURAL';
+                                const isAlt = !isUnnatural && (Boolean(roleInfo?.isSecondary) || (activeRole !== normalizePlayerPosition(p.position)));
                                 const roleDisplay = activeRole === 'FIXO' ? 'Cie' : activeRole === 'ALA' ? 'Ala' : activeRole === 'PIVO' ? 'Piv' : (activeRole || 'Lib');
 
                                 return (
@@ -1964,16 +2483,20 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
                                       className={cn(
                                         "h-7 rounded-lg flex items-center justify-center font-black text-[10px] transition-all",
                                         isOnPitch
-                                          ? isAlt
-                                            ? "bg-blue-500/20 text-blue-300 border border-blue-500/40 shadow-sm"
-                                            : "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
+                                          ? isUnnatural
+                                            ? "bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-sm"
+                                            : isAlt
+                                              ? "bg-blue-500/20 text-blue-300 border border-blue-500/40 shadow-sm"
+                                              : "bg-emerald-500/20 text-emerald-400 border border-emerald-500/30"
                                           : "bg-zinc-800/20 text-zinc-600 border border-transparent"
                                       )}
                                       title={
                                         isOnPitch
-                                          ? isAlt
-                                            ? `${p.name} de ${POSITION_LABELS[activeRole] || activeRole} (Posición Alternativa)`
-                                            : `${p.name} de ${POSITION_LABELS[activeRole] || activeRole} (Posición Oficial)`
+                                          ? isUnnatural
+                                            ? `${p.name} de ${POSITION_LABELS[activeRole] || activeRole} (Fuera de posición habitual/alternativa)`
+                                            : isAlt
+                                              ? `${p.name} de ${POSITION_LABELS[activeRole] || activeRole} (Posición Alternativa)`
+                                              : `${p.name} de ${POSITION_LABELS[activeRole] || activeRole} (Posición Oficial)`
                                           : `${p.name} en Banquillo`
                                       }
                                     >
@@ -2041,15 +2564,127 @@ export const RotationCalculatorModal: React.FC<RotationCalculatorModalProps> = (
                 </div>
               </div>
             )}
+
+            {/* TAB 3: INFORME SENCILLO DE CAMBIOS */}
+            {activeTab === 'CHANGES' && (
+              <div className="space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-black text-zinc-300 uppercase tracking-wider block">
+                      Informe de Cambios (mismos cambios que la Matriz de Pista)
+                    </span>
+                    <span className="text-[10px] text-zinc-400 font-medium">
+                      Formato directo de banquillo: <strong className="text-zinc-200">min - jugador entra - cambiar por - jugador sale</strong>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      onClick={handleCopyChanges}
+                      className="px-2.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-zinc-200 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 text-xs font-bold"
+                    >
+                      {copiedChanges ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{copiedChanges ? 'Copiado' : 'Copiar Lista'}</span>
+                    </button>
+                    <button
+                      onClick={exportChangesPDF}
+                      title="Descargar informe de cambios en PDF A4 Vertical (fondo blanco)"
+                      className="px-2.5 py-1.5 hover:bg-emerald-500/20 bg-emerald-500/10 border border-emerald-500/30 text-emerald-400 rounded-lg transition-all cursor-pointer flex items-center gap-1.5 text-xs font-bold"
+                    >
+                      <FileDown className="w-3.5 h-3.5" />
+                      <span>PDF Cambios</span>
+                    </button>
+                  </div>
+                </div>
+
+                {changeLogByPeriod.map(group => (
+                  <div key={group.periodNumber} className="bg-black/40 rounded-2xl border border-white/10 overflow-hidden">
+                    <div className="px-3.5 py-2.5 bg-zinc-800/80 border-b border-white/10 flex items-center justify-between gap-2">
+                      <span className="text-xs font-black text-emerald-400 uppercase tracking-wider">
+                        {group.periodNumber}ª Parte
+                      </span>
+                      <span className="text-[10px] text-zinc-400 font-bold uppercase tracking-wider">
+                        {group.starters.length} iniciales • {group.swaps.length} cambios
+                      </span>
+                    </div>
+
+                    <div className="divide-y divide-white/5">
+                      {/* Filas de los 4 jugadores iniciales que entran al comienzo de la parte */}
+                      {group.starters.map((st, idx) => (
+                        <div
+                          key={`starter-${group.periodNumber}-${st.id}-${idx}`}
+                          className="px-3.5 py-2.5 bg-emerald-500/5 flex flex-wrap sm:flex-nowrap items-center gap-x-2 gap-y-1 text-xs"
+                        >
+                          <span className="font-mono font-black text-emerald-300 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-md min-w-[46px] text-center shrink-0">
+                            {group.startTimeFormatted}
+                          </span>
+                          <span className="text-zinc-600 hidden sm:inline">-</span>
+                          <span className="font-bold text-emerald-300 truncate max-w-[180px] sm:max-w-none">
+                            {st.label} <span className="text-[10px] font-semibold text-emerald-400/80">({st.role})</span>
+                          </span>
+                          <span className="text-[10px] font-black uppercase tracking-wider text-emerald-300/90 px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/25 shrink-0">
+                            entra inicial
+                          </span>
+                        </div>
+                      ))}
+
+                      {/* Filas de cambios: min - jugador entra - cambiar por - jugador sale */}
+                      {group.swaps.length === 0 ? (
+                        <div className="p-4 text-xs text-zinc-500 text-center font-medium">
+                          Sin más cambios programados en esta parte.
+                        </div>
+                      ) : (
+                        group.swaps.map((sw, idx) => (
+                          <div
+                            key={`${sw.timeFormatted}-${sw.inId}-${sw.outId}-${idx}`}
+                            className="px-3.5 py-2.5 flex flex-wrap sm:flex-nowrap items-center gap-x-2 gap-y-1 text-xs"
+                          >
+                            <span className="font-mono font-black text-amber-300 bg-amber-500/10 border border-amber-500/25 px-2 py-0.5 rounded-md min-w-[46px] text-center shrink-0">
+                              {sw.timeFormatted}
+                            </span>
+                            <span className="text-zinc-600 hidden sm:inline">-</span>
+                            <span className="font-bold text-emerald-300 truncate max-w-[180px] sm:max-w-none">
+                              {sw.inLabel} <span className="text-[10px] font-semibold text-emerald-400/80">({sw.inRole})</span>
+                            </span>
+                            <span className="text-[10px] font-black uppercase tracking-wider text-zinc-500 px-1.5 py-0.5 rounded bg-zinc-800/80 shrink-0">
+                              cambiar por
+                            </span>
+                            <span className="font-bold text-rose-300 truncate max-w-[180px] sm:max-w-none">
+                              {sw.outLabel} <span className="text-[10px] font-semibold text-rose-400/80">({sw.outRole})</span>
+                            </span>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
         </div>
 
         {/* Footer */}
-        <div className="p-4 bg-zinc-900 border-t border-white/10 shrink-0">
+        <div className="p-4 bg-zinc-900 border-t border-white/10 shrink-0 flex flex-col sm:flex-row gap-2.5">
+          {onSaveScheduledRotation && (
+            <button
+              type="button"
+              onClick={handleUseInLive}
+              disabled={N < 4 || rotationSchedule.length === 0}
+              data-testid="use-rotation-in-live-btn"
+              className="flex-1 bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-black font-black py-3.5 rounded-2xl transition-all uppercase tracking-widest text-xs cursor-pointer shadow-lg shadow-emerald-500/15 flex items-center justify-center gap-2"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              <span>{match?.scheduledRotation ? 'Actualizar Plan en En Vivo' : 'Usar en En Vivo'}</span>
+            </button>
+          )}
           <button
             onClick={onClose}
-            className="w-full bg-emerald-500 hover:bg-emerald-400 text-black font-black py-3.5 rounded-2xl transition-all uppercase tracking-widest text-xs cursor-pointer shadow-lg shadow-emerald-500/10"
+            className={cn(
+              'font-black py-3.5 rounded-2xl transition-all uppercase tracking-widest text-xs cursor-pointer',
+              onSaveScheduledRotation
+                ? 'sm:w-48 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 border border-white/10'
+                : 'w-full bg-emerald-500 hover:bg-emerald-400 text-black shadow-lg shadow-emerald-500/10'
+            )}
           >
-            Cerrar Plan de Rotación
+            {onSaveScheduledRotation ? 'Cerrar' : 'Cerrar Plan de Rotación'}
           </button>
         </div>
       </motion.div>

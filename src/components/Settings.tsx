@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Globe, 
@@ -38,6 +38,8 @@ import {
   AlertCircle,
   Compass,
   Check,
+  Copy,
+  Link2,
   Hash,
   Sun,
   Moon,
@@ -47,6 +49,7 @@ import {
 } from 'lucide-react';
 import { useTranslation, Language } from '../translations';
 import { AnimatedFutSalAppLogo } from './AnimatedFutSalAppLogo';
+import { SoccerBallIcon } from './SoccerBallIcon';
 import { cn } from '../lib/utils';
 import { compressImage } from '../services/imageService';
 import { ThemeMode } from '../lib/themeUtils';
@@ -71,7 +74,6 @@ import { EventIconsModal } from './EventIconsModal';
 import { AvatarSettingsModal } from './AvatarSettingsModal';
 import { toggleFullscreen as toggleFS, isFullscreenActive } from '../lib/fullscreen';
 import { defaultFlags } from '../lib/flags';
-import { isDevEnvironment } from '../lib/environment';
 
 export type SettingsTab = 'pitch' | 'appearance' | 'data' | 'app' | 'gps';
 
@@ -120,6 +122,8 @@ interface SettingsProps {
   setAvatarSettings?: (settings: LiveAvatarSettings | ((prev: LiveAvatarSettings) => LiveAvatarSettings)) => void;
   showRealClockInLive?: boolean;
   setShowRealClockInLive?: (show: boolean) => void;
+  showLivePassingBall?: boolean;
+  setShowLivePassingBall?: (show: boolean) => void;
   teams?: Team[];
   onUpdateTeam?: (team: Team) => Promise<void>;
   clubProfile?: ClubProfile;
@@ -187,6 +191,8 @@ export function Settings({
   setAvatarSettings,
   showRealClockInLive = false,
   setShowRealClockInLive,
+  showLivePassingBall = true,
+  setShowLivePassingBall,
   teams = [],
   onUpdateTeam,
 }: SettingsProps) {
@@ -602,6 +608,107 @@ export function Settings({
     try {
       localStorage.setItem('futsal_settings_active_tab', tab);
     } catch (e) {}
+  };
+
+  const [copiedAppUrl, setCopiedAppUrl] = useState(false);
+  const [copiedPreUrl, setCopiedPreUrl] = useState(false);
+
+  const connectionInfo = useMemo(() => {
+    if (typeof window === 'undefined') {
+      return {
+        origin: '',
+        hostname: '',
+        sharedPreUrl: '',
+        prefix: 'web',
+        label: 'Entorno Web',
+        description: 'Conectado a la aplicación.',
+        tone: 'neutral' as const
+      };
+    }
+    const origin = window.location.origin || '';
+    const hostname = (window.location.hostname || '').toLowerCase();
+
+    if (hostname.startsWith('ais-dev-')) {
+      return {
+        origin,
+        hostname,
+        sharedPreUrl: origin.replace('://ais-dev-', '://ais-pre-'),
+        prefix: 'ais-dev',
+        label: 'Vista Previa / Desarrollo (ais-dev)',
+        description: 'Entorno de pruebas y vista previa con acceso completo a copias y sincronización en Google Drive.',
+        tone: 'dev' as const
+      };
+    }
+    if (hostname.startsWith('ais-pre-')) {
+      return {
+        origin,
+        hostname,
+        sharedPreUrl: '',
+        prefix: 'ais-pre',
+        label: 'Producción / Enlace Compartido (ais-pre)',
+        description: 'Entorno público o compartido de la aplicación con acceso completo a copias y sincronización.',
+        tone: 'prod' as const
+      };
+    }
+    if (hostname === 'localhost' || hostname === '127.0.0.1' || hostname.endsWith('.local')) {
+      return {
+        origin,
+        hostname,
+        sharedPreUrl: '',
+        prefix: 'local',
+        label: `Servidor Local (${hostname})`,
+        description: 'Instancia de desarrollo local ejecutándose en tu equipo con copia en Google Drive activa.',
+        tone: 'dev' as const
+      };
+    }
+    return {
+      origin,
+      hostname,
+      sharedPreUrl: '',
+      prefix: hostname || 'web',
+      label: `Entorno Web (${hostname || 'personalizado'})`,
+      description: 'Conectado directamente a este dominio web.',
+      tone: 'prod' as const
+    };
+  }, []);
+
+  const copyTextToClipboard = async (text: string) => {
+    if (!text) return false;
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+    } else {
+      const tempInput = document.createElement('textarea');
+      tempInput.value = text;
+      tempInput.style.position = 'fixed';
+      tempInput.style.opacity = '0';
+      document.body.appendChild(tempInput);
+      tempInput.select();
+      document.execCommand('copy');
+      document.body.removeChild(tempInput);
+    }
+    return true;
+  };
+
+  const handleCopyConnectionUrl = async () => {
+    if (!connectionInfo.origin) return;
+    try {
+      await copyTextToClipboard(connectionInfo.origin);
+      setCopiedAppUrl(true);
+      window.setTimeout(() => setCopiedAppUrl(false), 2000);
+    } catch {
+      // Clipboard blocked silently
+    }
+  };
+
+  const handleCopyPreUrl = async () => {
+    if (!connectionInfo.sharedPreUrl) return;
+    try {
+      await copyTextToClipboard(connectionInfo.sharedPreUrl);
+      setCopiedPreUrl(true);
+      window.setTimeout(() => setCopiedPreUrl(false), 2000);
+    } catch (err) {
+      console.error('Error copying URL:', err);
+    }
   };
 
   useEffect(() => {
@@ -1099,6 +1206,41 @@ export function Settings({
                         </button>
                       ))}
                     </div>
+                  </div>
+                </div>
+
+                {/* Live Passing Ball Animation Toggle */}
+                <div className="pt-3 border-t border-white/5">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <div className="p-2 rounded-lg bg-emerald-500/10 border border-emerald-500/20 shrink-0 flex items-center justify-center">
+                        <SoccerBallIcon size={16} variant="classic" />
+                      </div>
+                      <div className="min-w-0">
+                        <h3 className="text-xs sm:text-sm font-bold text-white truncate">Animación de Pases en Vivo</h3>
+                        <p className="text-[11px] text-zinc-400 leading-snug">Mostrar el balón clásico rotando entre jugadores y portero cuando el crono está en marcha</p>
+                      </div>
+                    </div>
+                    {setShowLivePassingBall && (
+                      <button
+                        type="button"
+                        onClick={() => setShowLivePassingBall(!showLivePassingBall)}
+                        className={cn(
+                          "relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none",
+                          showLivePassingBall ? "bg-emerald-500" : "bg-zinc-700"
+                        )}
+                        role="switch"
+                        aria-checked={showLivePassingBall}
+                        title={showLivePassingBall ? "Desactivar animación de pases en vivo" : "Activar animación de pases en vivo"}
+                      >
+                        <span
+                          className={cn(
+                            "pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out",
+                            showLivePassingBall ? "translate-x-5" : "translate-x-0"
+                          )}
+                        />
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1656,6 +1798,124 @@ export function Settings({
             transition={{ duration: 0.15 }}
             className="space-y-3"
           >
+            {/* Connected Environment & URL Info */}
+            <div
+              data-testid="settings-connection-url-card"
+              className="bg-zinc-900/50 border-y sm:border border-white/10 sm:rounded-xl p-4 sm:p-5 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-[10px] font-black uppercase tracking-widest text-emerald-500 flex items-center gap-2">
+                  <Link2 className="w-3.5 h-3.5" />
+                  Entorno y URL de Conexión
+                </h2>
+                <span
+                  className={cn(
+                    "text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-md border",
+                    connectionInfo.tone === 'dev'
+                      ? "text-amber-300 bg-amber-500/15 border-amber-500/30"
+                      : connectionInfo.tone === 'prod'
+                        ? "text-emerald-300 bg-emerald-500/15 border-emerald-500/30"
+                        : "text-zinc-300 bg-white/10 border-white/15"
+                  )}
+                >
+                  {connectionInfo.prefix} · {isInIframe ? 'Vista embebida' : 'Ventana directa'}
+                </span>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="text-sm font-black text-white leading-snug">
+                  {connectionInfo.label}
+                </div>
+                <p className="text-xs text-zinc-400 leading-relaxed">
+                  {connectionInfo.description}
+                </p>
+              </div>
+
+              <div className="p-3 rounded-xl bg-black/40 border border-white/10 space-y-2.5">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                  Dirección actual conectada
+                </div>
+                <div className="font-mono text-xs text-emerald-300 break-all select-all leading-relaxed">
+                  {connectionInfo.origin || 'No disponible'}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleCopyConnectionUrl}
+                    className="min-h-[40px] px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-bold border border-white/10 inline-flex items-center gap-2 transition-colors"
+                  >
+                    {copiedAppUrl ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Enlace copiado</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5 text-zinc-300" />
+                        <span>Copiar enlace</span>
+                      </>
+                    )}
+                  </button>
+                  {connectionInfo.origin && (
+                    <a
+                      href={connectionInfo.origin}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="min-h-[40px] px-3.5 py-2 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 text-xs font-bold border border-emerald-500/25 inline-flex items-center gap-2 transition-colors"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      <span>Abrir en pestaña</span>
+                    </a>
+                  )}
+                </div>
+
+                {connectionInfo.sharedPreUrl && (
+                  <div className="pt-3 mt-1 border-t border-white/10 space-y-2">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-zinc-400">
+                      Dirección compartida / Producción (ais-pre)
+                    </div>
+                    <a
+                      href={connectionInfo.sharedPreUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-testid="settings-ais-pre-link"
+                      className="block font-mono text-xs text-sky-300 hover:text-sky-200 underline decoration-sky-400/50 hover:decoration-sky-300 underline-offset-2 break-all leading-relaxed transition-colors"
+                    >
+                      {connectionInfo.sharedPreUrl}
+                    </a>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={handleCopyPreUrl}
+                        className="min-h-[40px] px-3.5 py-2 rounded-lg bg-white/10 hover:bg-white/15 text-white text-xs font-bold border border-white/10 inline-flex items-center gap-2 transition-colors"
+                      >
+                        {copiedPreUrl ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-sky-400" />
+                            <span>Enlace copiado</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5 text-zinc-300" />
+                            <span>Copiar enlace</span>
+                          </>
+                        )}
+                      </button>
+                      <a
+                        href={connectionInfo.sharedPreUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="min-h-[40px] px-3.5 py-2 rounded-lg bg-sky-500/15 hover:bg-sky-500/25 text-sky-300 text-xs font-bold border border-sky-500/25 inline-flex items-center gap-2 transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Abrir en pestaña</span>
+                      </a>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+
             {/* Data Management & Cloud Backup */}
             <div className="bg-zinc-900/50 border-y sm:border border-white/5 sm:rounded-xl p-4 sm:p-5 space-y-4">
               <h2 className="text-[10px] font-black uppercase tracking-widest text-emerald-500 flex items-center gap-2">
@@ -1672,13 +1932,8 @@ export function Settings({
                       Nube (Google Drive)
                     </p>
                     {isDriveConnected && (
-                      <span className={cn(
-                        "text-[8px] font-mono px-2 py-0.5 rounded-full font-bold border",
-                        isDevEnvironment()
-                          ? "text-amber-400 bg-amber-500/10 border-amber-500/20"
-                          : "text-emerald-400 bg-emerald-500/10 border-emerald-500/20"
-                      )}>
-                        {isDevEnvironment() ? 'Modo Dev (Solo lectura)' : 'Sincronización Activa'}
+                      <span className="text-[8px] font-mono px-2 py-0.5 rounded-full font-bold border text-emerald-400 bg-emerald-500/10 border-emerald-500/20">
+                        Sincronización Activa
                       </span>
                     )}
                   </div>
@@ -1803,19 +2058,11 @@ export function Settings({
 
                           <button 
                             onClick={() => onManualSyncToDrive?.()}
-                            disabled={isDevEnvironment()}
-                            className={cn(
-                              "w-full p-2.5 rounded-xl transition-all flex items-center justify-center gap-2 text-[11px] font-black",
-                              isDevEnvironment()
-                                ? "bg-zinc-800 text-zinc-500 border border-white/5 cursor-not-allowed"
-                                : "bg-blue-500 hover:bg-blue-400 text-black shadow-lg shadow-blue-500/20"
-                            )}
-                            title={isDevEnvironment()
-                              ? "Desactivado en entorno de desarrollo para proteger tu respaldo público"
-                              : "Guarda una copia exacta de todos los datos locales en Drive ahora mismo"}
+                            className="w-full p-2.5 rounded-xl transition-all flex items-center justify-center gap-2 text-[11px] font-black bg-blue-500 hover:bg-blue-400 text-black shadow-lg shadow-blue-500/20 cursor-pointer"
+                            title="Guarda una copia exacta de todos los datos locales en Drive ahora mismo"
                           >
                             <Upload className="w-4 h-4" />
-                            <span>{isDevEnvironment() ? 'SUBIDA DESACTIVADA EN DEV' : 'SUBIR COPIA AHORA'}</span>
+                            <span>SUBIR COPIA AHORA</span>
                           </button>
 
                           {hasPreSyncBackup && onRestorePreSyncBackup && (

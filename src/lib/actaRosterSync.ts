@@ -461,8 +461,27 @@ export function syncMissingActaPlayersIntoRosters({
           changed = true;
         }
 
-        // Restore auto-dropped records if player actively played in official actas
-        if (existing.status === 'dropped' && !existing.manuallyDropped) {
+        // Restore auto-dropped records if player actively played in official actas, unless a same-season record is manuallyDropped
+        const matchingDroppedSibling = workingPlayers.some(sp => {
+          if (sp.id === existing.id || sp.status !== 'dropped' || !sp.manuallyDropped) return false;
+          const spTeam = teams.find(tm => tm.id === sp.teamId);
+          if (spTeam && !( (sp.originalTeamId === existing.teamId || existing.originalTeamId === sp.teamId) && !spTeam.season ) && getTeamSeason(spTeam) !== teamSeason) {
+            return false;
+          }
+          return (
+            (isRealFcfId(sp.idFcf) && (isRealFcfId(existing.idFcf) || isRealFcfId(ap.idFcf)) && sp.idFcf!.trim() === (ap.idFcf || existing.idFcf)!.trim()) ||
+            arePlayersMatchingByNameAndSurname(sp, existing) ||
+            arePlayersMatchingByNameAndSurname(sp, ap)
+          );
+        });
+        if (matchingDroppedSibling && !(existing.status === 'dropped' && existing.manuallyDropped)) {
+          nextPlayer.status = 'dropped';
+          nextPlayer.manuallyDropped = true;
+          nextPlayer.isInjured = false;
+          nextPlayer.seasonalTeamId = undefined;
+          nextPlayer.destinationTeamId = undefined;
+          changed = true;
+        } else if (existing.status === 'dropped' && !existing.manuallyDropped && !matchingDroppedSibling) {
           nextPlayer.status = 'squad';
           changed = true;
         }
@@ -480,7 +499,7 @@ export function syncMissingActaPlayersIntoRosters({
         continue;
       }
 
-      // Check same-season sibling records ONLY for inheriting photo, valid FCF ID, gender, or active-loan origin status
+      // Check same-season sibling records ONLY for inheriting photo, valid FCF ID, gender, Baja, or active-loan origin status
       const sameSeasonSiblings = workingPlayers.filter(sp => {
         if (sp.teamId === team.id) return false;
         const spTeam = teams.find(tm => tm.id === sp.teamId);
@@ -491,8 +510,12 @@ export function syncMissingActaPlayersIntoRosters({
         );
       });
 
+      const siblingManuallyDropped = sameSeasonSiblings.some(
+        sp => sp.status === 'dropped' && Boolean(sp.manuallyDropped)
+      );
+
       // Did another record already mark this player as actively loaned OUT from THIS exact team?
-      const activeLoanOutFromThisTeam = sameSeasonSiblings.find(
+      const activeLoanOutFromThisTeam = !siblingManuallyDropped && sameSeasonSiblings.find(
         sp =>
           sp.originalTeamId === team.id &&
           (sp.status === 'loan_season' || sp.status === 'loan_temporary')
@@ -513,7 +536,11 @@ export function syncMissingActaPlayersIntoRosters({
         ap.name
       );
       const assignedNum = ap.number ?? 0;
-      const newStatus: PlayerStatus = activeLoanOutFromThisTeam ? 'return_available' : 'squad';
+      const newStatus: PlayerStatus = siblingManuallyDropped
+        ? 'dropped'
+        : activeLoanOutFromThisTeam
+          ? 'return_available'
+          : 'squad';
       const newPlayerId = 'p_' + Math.random().toString(36).substr(2, 9);
 
       const created: Player = {
@@ -536,6 +563,7 @@ export function syncMissingActaPlayersIntoRosters({
           matchesPlayed: ap.appearances || 0
         },
         status: newStatus,
+        ...(siblingManuallyDropped ? { manuallyDropped: true, isInjured: false } : {}),
         ...(resolvedFemale ? { gender: 'F' as const, isFemenino: true } : {})
       };
 

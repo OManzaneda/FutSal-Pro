@@ -1,6 +1,6 @@
-export const APP_VERSION = '1.7.11';
+export const APP_VERSION = '1.7.28';
 export const APP_VERSION_TAG = `v${APP_VERSION}`;
-export const APP_RELEASE_DATE = '24 Diciembre 2026';
+export const APP_RELEASE_DATE = '29 Diciembre 2026';
 
 export interface AppChangelogEntry {
   version: string;
@@ -11,6 +11,181 @@ export interface AppChangelogEntry {
 }
 
 export const APP_CHANGELOG: AppChangelogEntry[] = [
+  {
+    version: '1.7.28',
+    date: '29 Diciembre 2026',
+    type: 'feature',
+    title: 'Reinicio completo del partido incluyendo desactivación de cambios automáticos y calculadora de rotación',
+    changes: [
+      'Al reiniciar un partido, se restablecen por completo todos los estados iniciales, desactivando los cambios automáticos (scheduled rotation) y limpiando los planes de rotación guardados.'
+    ]
+  },
+  {
+    version: '1.7.27',
+    date: '29 Diciembre 2026',
+    type: 'feature',
+    title: 'Optimización de rendimiento y ajuste del aviso de cambios a 1 minuto',
+    changes: [
+      'Optimizado el rendimiento general y la fluidez de renderizado en vistas de partidos y plantillas.',
+      'Ajustadas las flechas e indicadores de cambio automático para que aparezcan exactamente cuando falta 1 minuto para la sustitución.'
+    ]
+  },
+  {
+    version: '1.7.26',
+    date: '29 Diciembre 2026',
+    type: 'fix',
+    title: 'Mostrar todos los partidos en Competiciones sin filtro automático de club',
+    changes: [
+      'Eliminado el filtro automático por equipos del club en la página de Competiciones para mostrar todos los partidos de cada liga y filtrar solo cuando se selecciona un equipo en el selector.',
+      'Mantenido el filtro de equipos del club exclusivamente en la página de Partidos.'
+    ]
+  },
+  {
+    version: '1.7.25',
+    date: '29 Diciembre 2026',
+    type: 'feature',
+    title: 'Pases encadenados en vivo en las 3 vistas y control en Ajustes de Pista',
+    changes: [
+      'Activada la animación del balón clásico en las tres vistas de En Vivo (A, B y C) cuando el crono está en marcha.',
+      'Corregida la circulación del balón para que cada pase salga siempre del jugador que acaba de recibirlo y rote de forma continua entre los 4 jugadores de pista y el portero.',
+      'Añadido el interruptor de activación en Ajustes Generales -> Pista.'
+    ]
+  },
+  {
+    version: '1.7.24',
+    date: '29 Diciembre 2026',
+    type: 'fix',
+    title: 'Corrección de variable isTimerRunning y fechas futuras de partidos',
+    changes: [
+      'Corregido el fallo de referencia de isTimerRunning y useEffect en la pista de En Vivo que bloqueaba la aplicación.',
+      'Afinada la comprobación de fecha futura en partidos sin acta para no alterar partidos programados para el día de hoy.'
+    ]
+  },
+  {
+    version: '1.7.23',
+    date: '29 Diciembre 2026',
+    type: 'feature',
+    title: 'Animación de pases en vivo y corrección de partidos futuros sin jugar',
+    changes: [
+      'Implementada la animación dinámica de circulación de balón entre los jugadores en pista cuando el crono del partido está activo en En Vivo.',
+      'Corregido automáticamente el estado de partidos con fecha futura marcados erróneamente como finalizados (0-0) sin acta oficial, respetando siempre los cambios manuales del usuario.'
+    ]
+  },
+  {
+    version: '1.7.22',
+    date: '29 Diciembre 2026',
+    type: 'fix',
+    title: 'Blindaje de arranque, saneado táctico y recuperación ante fallos de carga',
+    changes: [
+      'Corregido un fallo de renderizado al cargar tácticas antiguas o incompletas y corregido el orden de hooks en los avatares de pista.',
+      'Añadido tiempo máximo de espera al iniciar datos locales para evitar bloqueos prolongados en pantalla de carga.',
+      'Mejorado el aviso inicial de arranque y la pantalla de recuperación ante errores de caché o red.'
+    ]
+  },
+  {
+    version: '1.7.21',
+    date: '29 Diciembre 2026',
+    type: 'feature',
+    title: 'Cancha entera en Vista C, porterías unificadas y cuadrícula doble espejo 5×6+POR',
+    changes: [
+      'Igualada la altura real de las porterías en cancha entera con respecto a media cancha (sin estiramiento vertical) en todas las vistas.',
+      'Añadida la pista de Cancha Entera en Vista C (500/880) y duplicadas en espejo las posiciones de campo a 30 huecos (5×6) manteniendo únicamente nuestra portería inferior (POR).',
+      'Adaptado el editor de Tácticas a Cancha Entera o Media Cancha según la vista activa en Vivo, con guardado independiente, conversión automática y etiqueta Entera/Media en sistemas guardados.'
+    ]
+  },
+  {
+    version: '1.7.20',
+    date: '29 Diciembre 2026',
+    type: 'feature',
+    title: 'Pista y cuadrícula 5×4 unificadas en Vistas A, B y Tácticas',
+    changes: [
+      'Las Vistas A y B usan ahora la misma media pista (500/440) y cuadrícula 5×4 de posiciones que la Vista C, manteniendo todas las opciones de configuración de pista y avatares.',
+      'El editor de Tácticas adopta la misma pista y posiciones que la Vista C e incorpora selector Snap (prioritario) y Libre.',
+      'En Vista A los botones de acción/evento quedan alineados entre el borde superior e inferior de la pista, y en Vista B los avatares del banquillo igualan el tamaño de los de pista.'
+    ]
+  },
+  {
+    version: '1.7.19',
+    date: '29 Diciembre 2026',
+    type: 'feature',
+    title: 'Selector de nombre en avatar en Ajustes de partido',
+    changes: [
+      'En Ajustes de partido, la fecha y la hora pasan a mostrarse siempre en dos columnas (también en móvil) para ganar espacio.',
+      'Añadido un selector de 4 botones (Nombre, Apellido, Nombre + Apellido, Apodo) que hereda por defecto la configuración de la ficha del equipo y permite personalizar cada partido.',
+      'Los avatares de la pista, el banquillo y el cartel de cambios automáticos aplican ahora la prioridad: Ajuste del partido → Ficha del equipo → Ajuste global.'
+    ]
+  },
+  {
+    version: '1.7.18',
+    date: '29 Diciembre 2026',
+    type: 'feature',
+    title: 'Botones de Deshacer y Recalcular más grandes (×1,5) en el cartel automático',
+    changes: [
+      'Aumentado el tamaño de los botones e iconos de Deshacer y Recalcular a ×1,5 para pulsarlos con mayor comodidad en En Vivo.'
+    ]
+  },
+  {
+    version: '1.7.17',
+    date: '29 Diciembre 2026',
+    type: 'feature',
+    title: 'Mejora visual y formato de nombres en el cartel de cambio automático',
+    changes: [
+      'Los botones de Deshacer (ahora solo icono) y Recalcular se sitúan debajo de Próx: para liberar todo el ancho para los cambios.',
+      'Los nombres de jugadores ya no se cortan y siguen el modo configurado en Ajustes (nombre, apellido, nombre + apellido o apodo).'
+    ]
+  },
+  {
+    version: '1.7.16',
+    date: '29 Diciembre 2026',
+    type: 'feature',
+    title: 'Cartel de cambio automático en columna, hora por parte y sin aviso flotante',
+    changes: [
+      'El cartel de cambio automático en En Vivo y las flechas de pista muestran el minuto igual que el crono de la parte actual (ej. 3:00 en lugar de 28:00 en la 2ª parte), añadiendo (2ª) si el próximo cambio pertenece a la siguiente parte.',
+      'Los cambios del cartel se muestran en una sola columna vertical para leerlos fácilmente de un vistazo.',
+      'Eliminado el aviso flotante (toast) al ejecutarse los cambios automáticos.'
+    ]
+  },
+  {
+    version: '1.7.15',
+    date: '29 Diciembre 2026',
+    type: 'feature',
+    title: 'Colocación automática por posición al alinear los 5 iniciales y rotar',
+    changes: [
+      'Al confirmar los 5 iniciales (desde el aviso de inicio de parte o la calculadora de Rotación) y tras cambios automáticos en En Vivo, el portero se coloca en portería y los 4 jugadores de campo se ubican en la posición del sistema que coincida con su rol principal (y lado IZQ/DER).',
+      'Si no hay coincidencia principal, se respeta su posición alternativa, después comodín (Libre) y por último el hueco disponible.'
+    ]
+  },
+  {
+    version: '1.7.14',
+    date: '29 Diciembre 2026',
+    type: 'feature',
+    title: '5 Iniciales libres (1 Portero + 4 Campo) en Aviso y Calculadora de Rotación',
+    changes: [
+      'Tanto el aviso de inicio de parte como la calculadora de Rotación ahora permiten elegir 5 iniciales (1 Portero + 4 de campo) con cualquier jugador convocado, sin bloquear por posición.',
+      'Los porteros habituales o con alternativa de portero pueden entrar como jugadores de campo, y cualquier jugador de campo puede asignarse en portería con intercambio automático.',
+      'El motor de rotación automática respeta el portero asignado en cada parte para no sacarlo como cambio de pista e incluir en la rotación a los porteros que jueguen en campo.'
+    ]
+  },
+  {
+    version: '1.7.13',
+    date: '29 Diciembre 2026',
+    type: 'fix',
+    title: 'Recálculo automático de rotación en cada cambio manual en En Vivo',
+    changes: [
+      'Corregido el fallo que bloqueaba el recálculo automático en cambios manuales consecutivos o tras guardar el plan con Auto Cambios activo.',
+      'Ahora la rotación futura también se recalcula al instante si el cambio manual o la tarjeta roja ocurren en pausa o durante un tiempo muerto, incluyendo jugadores cedidos.'
+    ]
+  },
+  {
+    version: '1.7.12',
+    date: '29 Diciembre 2026',
+    type: 'feature',
+    title: 'Acceso directo a Competiciones desde fichas de equipo y enlace ais-pre en Ajustes',
+    changes: [
+      'Al pulsar una competición desde la ficha de cualquier equipo (propio o rival), se abre directamente la página de Competiciones con esa liga seleccionada y su categoría/temporada ajustadas.',
+      'Añadido el enlace compartido ais-pre (con opciones de copiar y abrir en nueva pestaña) justo debajo de ais-dev en Ajustes Generales → Datos → Entorno y URL de Conexión.'
+    ]
+  },
   {
     version: '1.7.11',
     date: '24 Diciembre 2026',

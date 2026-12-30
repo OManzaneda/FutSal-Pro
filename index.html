@@ -18,7 +18,35 @@
     <meta name="theme-color" content="#09090b" />
   </head>
   <body class="bg-zinc-950 text-white selection:bg-emerald-500 selection:text-black">
-    <div id="root"></div>
+    <div id="root">
+      <div id="boot-fallback" style="min-height:100vh;background:#09090b;color:#f4f4f5;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;font-family:system-ui,-apple-system,sans-serif;">
+        <div style="width:40px;height:40px;border:3px solid rgba(16,185,129,0.2);border-top-color:#10b981;border-radius:9999px;animation:bootSpin 0.8s linear infinite;margin-bottom:16px;"></div>
+        <div id="boot-status" style="font-size:15px;font-weight:700;letter-spacing:0.01em;">Cargando FutSalApp Pro...</div>
+        <div id="boot-retry" style="display:none;margin-top:16px;flex-direction:column;align-items:center;gap:10px;">
+          <p style="font-size:13px;color:#a1a1aa;max-width:340px;margin:0;">La aplicación está tardando más de lo habitual o hubo un error al iniciar.</p>
+          <button type="button" onclick="window.location.reload()" style="padding:10px 18px;border-radius:12px;border:none;background:#10b981;color:#000;font-weight:800;font-size:13px;cursor:pointer;">Recargar aplicación</button>
+        </div>
+      </div>
+      <style>@keyframes bootSpin{to{transform:rotate(360deg)}}</style>
+    </div>
+    <script>
+      (function () {
+        var showRetry = function () {
+          var retry = document.getElementById('boot-retry');
+          var status = document.getElementById('boot-status');
+          if (!window.__FUTSAL_APP_MOUNTED__ && retry) {
+            retry.style.display = 'flex';
+            if (status) status.textContent = 'No se pudo completar el inicio';
+          }
+        };
+        window.addEventListener('error', function (ev) {
+          if (!window.__FUTSAL_APP_MOUNTED__) {
+            showRetry();
+          }
+        });
+        setTimeout(showRetry, 10000);
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

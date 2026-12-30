@@ -51,7 +51,6 @@ import { PlayerAvatar } from './PlayerAvatar';
 import { getAppIconSrc } from '../lib/appIconUtils';
 import { toggleFullscreen, isFullscreenActive } from '../lib/fullscreen';
 import { AnimatedFutSalAppLogo } from './AnimatedFutSalAppLogo';
-import { isDevEnvironment } from '../lib/environment';
 import { useLiveMatchDuration, mergeLiveClockIntoMatch, publishLiveClock } from '../lib/liveClockStore';
 
 // Official Google Drive brand icon
@@ -81,7 +80,7 @@ const RealClockBadge = React.memo(() => {
   }, []);
 
   return (
-    <div className="flex items-center gap-1.5 px-2 py-0.5 rounded-lg bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 font-mono font-black text-[11px] shrink-0 shadow-sm">
+    <div className="flex items-center gap-1.5 px-1 py-0.5 text-emerald-400 font-mono font-black text-[11px] shrink-0">
       <Clock className="w-3.5 h-3.5 animate-pulse" />
       <span>{currentRealTime}</span>
     </div>
@@ -95,6 +94,7 @@ const LiveMatchViewComponent = ({
   t, 
   isTimerRunning, 
   setIsTimerRunning, 
+  onToggleTimer,
   advancePeriod, 
   foulsA, 
   foulsB, 
@@ -532,19 +532,11 @@ const LiveMatchViewComponent = ({
                       {onManualSyncToDrive && (
                         <button
                           onClick={() => onManualSyncToDrive()}
-                          disabled={isDevEnvironment()}
-                          className={cn(
-                            "px-3 py-2.5 sm:py-3 rounded-xl border text-xs sm:text-sm font-black flex flex-col items-center justify-center gap-1.5 transition-all shadow-sm",
-                            isDevEnvironment()
-                              ? "bg-zinc-900/60 border-white/5 text-zinc-500 cursor-not-allowed"
-                              : "bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30 text-emerald-300 active:scale-95 cursor-pointer"
-                          )}
-                          title={isDevEnvironment()
-                            ? "En desarrollo solo se permite leer de Drive para proteger tu respaldo público"
-                            : "Subir datos locales a Google Drive"}
+                          className="px-3 py-2.5 sm:py-3 rounded-xl border text-xs sm:text-sm font-black flex flex-col items-center justify-center gap-1.5 transition-all shadow-sm bg-emerald-500/10 hover:bg-emerald-500/20 border-emerald-500/30 text-emerald-300 active:scale-95 cursor-pointer"
+                          title="Subir datos locales a Google Drive"
                         >
                           <Cloud className="w-4 h-4 sm:w-5 sm:h-5" />
-                          <span>{isDevEnvironment() ? 'Solo Dev' : 'Guardar'}</span>
+                          <span>Guardar</span>
                         </button>
                       )}
 
@@ -562,11 +554,9 @@ const LiveMatchViewComponent = ({
 
                     {/* Sync status info */}
                     <div className="text-xs text-zinc-400 flex items-center justify-center gap-2 pt-0.5 truncate">
-                      <Clock className={cn("w-3.5 h-3.5 shrink-0", isDevEnvironment() ? "text-amber-400" : "text-emerald-400")} />
+                      <Clock className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
                       <span className="truncate font-medium">
-                        {isDevEnvironment()
-                          ? 'Modo Dev: solo lectura en Google Drive'
-                          : (formattedLastBackup ? `Última copia: ${formattedLastBackup}` : 'Sincronización activa')}
+                        {formattedLastBackup ? `Última copia: ${formattedLastBackup}` : 'Sincronización activa'}
                       </span>
                     </div>
                   </div>
@@ -616,7 +606,7 @@ const LiveMatchViewComponent = ({
         <>
           <div className="flex flex-col w-full max-w-full">
             {/* Header */}
-            <div className="bg-black/20 w-full pt-1 pb-2 px-1 sm:px-2 overflow-hidden rounded-xl border border-white/5">
+            <div className="w-full pt-1 pb-2 px-1 sm:px-2 overflow-hidden">
               {(() => {
                 const currentPeriod = match.currentPeriod || 1;
                 const hasTeamAUsedTimeoutInPeriod = Boolean(
@@ -641,8 +631,8 @@ const LiveMatchViewComponent = ({
                           }
                         }}
                         className={cn(
-                          "text-[10px] sm:text-xs font-black uppercase tracking-widest px-2 py-0.5 rounded-md border flex items-center gap-1 transition-all shrink-0 z-10",
-                          match.status === 'FINISHED' ? "bg-amber-500/20 text-amber-300 border-amber-500/40 hover:bg-amber-500/30 cursor-pointer shadow-sm" : "bg-zinc-800/80 text-zinc-300 border-white/10"
+                          "text-[10px] sm:text-xs font-black uppercase tracking-widest px-1.5 py-0.5 flex items-center gap-1 transition-all shrink-0 z-10 bg-transparent border-0",
+                          match.status === 'FINISHED' ? "text-amber-300 hover:text-amber-200 cursor-pointer" : "text-zinc-300"
                         )}
                       >
                         {match.status === 'FINISHED' ? (
@@ -670,7 +660,7 @@ const LiveMatchViewComponent = ({
                           {teamA?.logoUrl ? (
                             <img src={teamA.logoUrl} className="w-full h-full object-contain drop-shadow-md" referrerPolicy="no-referrer" alt="" />
                           ) : (
-                            <div className="w-full h-full rounded-2xl bg-zinc-800 flex items-center justify-center text-emerald-400 font-black text-xl sm:text-2xl shadow-md">
+                            <div className="w-full h-full flex items-center justify-center text-emerald-400 font-black text-2xl sm:text-3xl bg-transparent">
                               {teamA?.name[0] || 'A'}
                             </div>
                           )}
@@ -679,10 +669,10 @@ const LiveMatchViewComponent = ({
                         <div 
                           title={hasTeamAUsedTimeoutInPeriod ? (t('timeoutUsedInPeriod') || 'Tiempo muerto consumido') : 'Tiempo muerto disponible'}
                           className={cn(
-                            "mt-0.5 text-[8px] font-black px-1 py-0.2 rounded flex items-center gap-0.5 border transition-all select-none",
+                            "mt-0.5 text-[8px] font-black px-1 py-0.2 flex items-center gap-0.5 transition-all select-none bg-transparent border-0",
                             hasTeamAUsedTimeoutInPeriod 
-                              ? "bg-zinc-800/80 text-zinc-500 border-zinc-700/50 line-through opacity-60" 
-                              : "bg-purple-500/20 text-purple-300 border-purple-500/40"
+                              ? "text-zinc-500 line-through opacity-60" 
+                              : "text-purple-300"
                           )}
                         >
                           <Timer size={9} className={hasTeamAUsedTimeoutInPeriod ? "text-zinc-500" : "text-purple-400"} />
@@ -724,10 +714,10 @@ const LiveMatchViewComponent = ({
                               }
                             }}
                             className={cn(
-                              "flex-1 h-full flex items-center justify-center rounded-lg transition-all border",
+                              "flex-1 h-full flex items-center justify-center transition-all bg-transparent border-0",
                               isTimerRunning && match.status === 'LIVE' && !match.isBreak
-                                ? "bg-amber-500/20 text-amber-500 border-amber-500/30 hover:bg-amber-500/30 cursor-pointer shadow-sm"
-                                : "bg-zinc-800/40 text-zinc-600 border-white/5 cursor-not-allowed opacity-50"
+                                ? "text-amber-400 hover:text-amber-300 cursor-pointer"
+                                : "text-zinc-600 cursor-not-allowed opacity-50"
                             )}
                             title={isTimerRunning && match.status === 'LIVE' && !match.isBreak ? "Pausar" : "Pausa inhabilitada (crono parado)"}
                           >
@@ -748,7 +738,11 @@ const LiveMatchViewComponent = ({
                             }
                             
                             if (!isTimerRunning) {
-                              // Start / Resume Timer
+                              if (onToggleTimer) {
+                                await onToggleTimer();
+                                return;
+                              }
+                              // Start / Resume Timer (fallback)
                               const newRunning = true;
                               setIsTimerRunning(newRunning);
                               if (match) {
@@ -854,12 +848,12 @@ const LiveMatchViewComponent = ({
                             }
                           }}
                           className={cn(
-                            "w-full flex-1 flex flex-col items-center justify-center rounded-lg border py-1 px-1 transition-colors active:scale-95",
-                            match.status === 'TIMEOUT' ? "bg-amber-500/10 border-amber-500/30 text-amber-500" :
-                            match.status === 'FINISHED' ? "bg-zinc-800/80 border-white/10 text-white" :
+                            "w-full flex-1 flex flex-col items-center justify-center py-0.5 px-1 transition-colors active:scale-95 bg-transparent border-0",
+                            match.status === 'TIMEOUT' ? "text-amber-400" :
+                            match.status === 'FINISHED' ? "text-white" :
                             !isTimerRunning 
-                              ? "bg-emerald-500/20 text-emerald-500 border-emerald-500/50 hover:bg-emerald-500/30"
-                              : "bg-red-500/20 text-red-500 border-red-500/50 hover:bg-red-500/30"
+                              ? "text-emerald-400 hover:text-emerald-300"
+                              : "text-red-400 hover:text-red-300"
                           )}
                           title={!isTimerRunning ? "Iniciar" : "Finalizar Parte"}
                         >
@@ -892,7 +886,7 @@ const LiveMatchViewComponent = ({
                           {teamB?.logoUrl ? (
                             <img src={teamB.logoUrl} className="w-full h-full object-contain drop-shadow-md" referrerPolicy="no-referrer" alt="" />
                           ) : (
-                            <div className="w-full h-full rounded-2xl bg-zinc-800 flex items-center justify-center text-blue-400 font-black text-xl sm:text-2xl shadow-md">
+                            <div className="w-full h-full flex items-center justify-center text-blue-400 font-black text-2xl sm:text-3xl bg-transparent">
                               {teamB?.name[0] || 'B'}
                             </div>
                           )}
@@ -901,10 +895,10 @@ const LiveMatchViewComponent = ({
                         <div 
                           title={hasTeamBUsedTimeoutInPeriod ? (t('timeoutUsedInPeriod') || 'Tiempo muerto consumido') : 'Tiempo muerto disponible'}
                           className={cn(
-                            "mt-0.5 text-[8px] font-black px-1 py-0.2 rounded flex items-center gap-0.5 border transition-all select-none",
+                            "mt-0.5 text-[8px] font-black px-1 py-0.2 flex items-center gap-0.5 transition-all select-none bg-transparent border-0",
                             hasTeamBUsedTimeoutInPeriod 
-                              ? "bg-zinc-800/80 text-zinc-500 border-zinc-700/50 line-through opacity-60" 
-                              : "bg-purple-500/20 text-purple-300 border-purple-500/40"
+                              ? "text-zinc-500 line-through opacity-60" 
+                              : "text-purple-300"
                           )}
                         >
                           <Timer size={9} className={hasTeamBUsedTimeoutInPeriod ? "text-zinc-500" : "text-purple-400"} />
@@ -919,7 +913,7 @@ const LiveMatchViewComponent = ({
             
             {/* Real Clock Marks Bar under crono - Toggleable in Settings (Pista) */}
             {showRealClockInLive && (
-              <div className="w-full bg-zinc-900/95 border-t border-white/10 px-2.5 sm:px-3 py-1.5 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0 text-xs shadow-inner">
+              <div className="w-full bg-transparent px-2.5 sm:px-3 py-1 flex items-center gap-2 overflow-x-auto no-scrollbar shrink-0 text-xs">
                 {/* Live Real Clock Badge */}
                 <RealClockBadge />
 
@@ -935,7 +929,7 @@ const LiveMatchViewComponent = ({
                     allRealClockMarks.map((mark, i) => (
                       <span 
                         key={`real-mark-${i}-${mark.timestamp}`} 
-                        className="px-2 py-0.5 rounded-lg bg-zinc-950/90 text-zinc-200 border border-white/15 font-mono text-[11px] font-bold flex items-center gap-1 shrink-0 shadow-sm hover:border-emerald-500/40 transition-colors"
+                        className="px-1 py-0.5 text-zinc-200 font-mono text-[11px] font-bold flex items-center gap-1 shrink-0 transition-colors"
                         title={`${mark.time} - ${mark.label}`}
                       >
                         <span className="text-emerald-400 font-black">{mark.time}</span>

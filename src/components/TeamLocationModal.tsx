@@ -1389,11 +1389,11 @@ export const TeamLocationModal: React.FC<TeamLocationModalProps> = ({
                 </p>
               </div>
 
-              {/* Search Sports Facilities by City with Google Maps Places API */}
+              {/* Search Sports Facilities by City */}
               <div className="space-y-2">
                 <label className="text-[11px] font-bold uppercase text-zinc-400 flex items-center gap-1.5">
                   <Search className="w-3.5 h-3.5 text-emerald-400" />
-                  Buscar Pabellón / Pista con Google Maps
+                  Buscar Pabellón / Pista
                 </label>
                 <div className="flex gap-2">
                   <input
@@ -1423,7 +1423,7 @@ export const TeamLocationModal: React.FC<TeamLocationModalProps> = ({
                 {venueSearchResults.length > 0 && (
                   <div className="space-y-2 max-h-60 overflow-y-auto bg-black/40 border border-white/10 rounded-2xl p-3 custom-scrollbar">
                     <span className="text-[11px] font-black text-zinc-400 uppercase tracking-wider block mb-1">
-                      Pistas encontradas en Google Maps (haz clic para rellenar):
+                      Pistas encontradas (haz clic para rellenar):
                     </span>
                     {venueSearchResults.map((fac, idx) => (
                       <div
@@ -1548,7 +1548,7 @@ export const TeamLocationModal: React.FC<TeamLocationModalProps> = ({
                       ) : (
                         <Navigation className="w-3 h-3" />
                       )}
-                      <span>{isDetectingGps ? 'Detectando...' : 'GPS Google Maps'}</span>
+                      <span>{isDetectingGps ? 'Detectando...' : 'Detectar GPS'}</span>
                     </button>
                   </div>
                   <div className="grid grid-cols-2 gap-2">

@@ -5,6 +5,7 @@ import {
   Player,
   Team,
   extractCompetitionCategory,
+  getCleanBaseName,
   getNormalizedCategoryKey,
   getTeamFullCategoryName,
   toCanonicalTeamCategory,
@@ -181,6 +182,91 @@ export const isTeamInMyClub = (team?: Team | null, clubProfile?: ClubProfile | n
   }
 
   return false;
+};
+
+/**
+ * Comprueba de forma estricta (sin falsos positivos si falta clubProfile) si un equipo
+ * (aunque esté marcado como `isRival: true`) pertenece realmente al club del usuario,
+ * comparando códigos FCF de club y tokens reales del nombre de club frente a `clubProfile`
+ * y frente a los equipos propios ya existentes (`!isRival`).
+ */
+export const doesTeamMatchClubProfileOrOwnTeams = (
+  team?: Team | null,
+  ownClubTeams: Team[] = [],
+  clubProfile?: ClubProfile | null
+): boolean => {
+  if (!team) return false;
+
+  const profileCodes = Array.from(
+    new Set(
+      [
+        normalizeClubCode(clubProfile?.fcfClubCode),
+        normalizeClubCode(clubProfile?.fcfClubId),
+        normalizeClubCode(clubProfile?.fcfRealCode),
+        /^\d+$/.test(String(clubProfile?.id || '').trim()) ? normalizeClubCode(clubProfile?.id) : '',
+      ].filter(Boolean)
+    )
+  );
+
+  const validOwnTeams = ownClubTeams.filter((t) => t && !t.isRival && t.id !== team.id);
+  const ownTeamCodes = Array.from(
+    new Set(
+      validOwnTeams.flatMap((t) => [
+        normalizeClubCode(t.fcfClubId),
+        normalizeClubCode(t.fcfClubCode),
+        normalizeClubCode((t as any).clubId),
+        normalizeClubCode((t as any).fcfRealCode),
+      ]).filter(Boolean)
+    )
+  );
+  const myClubCodes = new Set([...profileCodes, ...ownTeamCodes]);
+
+  const teamCodes = Array.from(
+    new Set(
+      [
+        normalizeClubCode(team.fcfClubId),
+        normalizeClubCode(team.fcfClubCode),
+        normalizeClubCode((team as any).clubId),
+        normalizeClubCode((team as any).fcfRealCode),
+      ].filter(Boolean)
+    )
+  );
+
+  // 1. Exact FCF club code match with configured profile or any own-club team
+  if (myClubCodes.size > 0 && teamCodes.some((c) => myClubCodes.has(c))) {
+    return true;
+  }
+
+  // 2. If both sides declare club codes and none matched -> definitely another club
+  if (myClubCodes.size > 0 && teamCodes.length > 0) {
+    return false;
+  }
+
+  // 3. Compare core club tokens (never empty/category-only names)
+  const myClubTokenLists = Array.from(
+    new Map(
+      [
+        clubProfile?.name,
+        clubProfile?.shortName,
+        ...validOwnTeams.flatMap((t) => [t.name, getCleanBaseName(t.name), (t as any).clubName]),
+      ]
+        .map((v) => extractCoreClubTokens(v))
+        .filter((arr) => arr.length > 0)
+        .map((arr) => [arr.join('|'), arr])
+    ).values()
+  );
+
+  const teamTokenLists = [team.name, getCleanBaseName(team.name), team.alias, (team as any).clubName]
+    .map((v) => extractCoreClubTokens(v))
+    .filter((arr) => arr.length > 0);
+
+  if (myClubTokenLists.length === 0 || teamTokenLists.length === 0) {
+    return false;
+  }
+
+  return myClubTokenLists.some((pTokens) =>
+    teamTokenLists.some((tTokens) => doCoreClubTokensMatch(pTokens, tTokens))
+  );
 };
 
 const findLinkedCompetitionsForTeam = (team: Team, competitions: Competition[] = []): Competition[] => {

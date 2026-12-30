@@ -17,6 +17,9 @@ interface CategoryWindowsTabsProps {
   categoryFilterOptions: CategoryFilterOption[];
   onSelectFilter: (filterId: string) => void;
   tooltipPrefix?: string;
+  panelClassName?: string;
+  tabsWrapperClassName?: string;
+  subTeamsClassName?: string;
   children?: React.ReactNode;
 }
 
@@ -33,6 +36,9 @@ export const CategoryWindowsTabs: React.FC<CategoryWindowsTabsProps> = ({
   categoryFilterOptions,
   onSelectFilter,
   tooltipPrefix = 'Mostrar',
+  panelClassName,
+  tabsWrapperClassName,
+  subTeamsClassName,
   children,
 }) => {
   const [colsPerRow, setColsPerRow] = useState<number>(() =>
@@ -99,7 +105,7 @@ export const CategoryWindowsTabs: React.FC<CategoryWindowsTabsProps> = ({
 
   if (visibleTabs.length === 0) {
     return (
-      <div className="bg-zinc-900/90 border border-white/10 rounded-2xl sm:rounded-3xl p-3 sm:p-5 space-y-4 shadow-xl">
+      <div className={cn("bg-zinc-900/90 border border-white/10 rounded-2xl sm:rounded-3xl p-3 sm:p-5 space-y-4 shadow-xl", panelClassName)}>
         {children}
       </div>
     );
@@ -108,7 +114,7 @@ export const CategoryWindowsTabs: React.FC<CategoryWindowsTabsProps> = ({
   return (
     <div className="w-full">
       {/* Windows-style staggered brick-wall folder tabs */}
-      <div className="flex flex-col gap-1 pt-1 pb-0 select-none w-full">
+      <div className={cn("flex flex-col gap-1 pt-1 pb-0 select-none w-full", tabsWrapperClassName)}>
         {rows.map((rowTabs, rowIdx) => {
           const isOddRow = rowIdx % 2 === 0; // 1st, 3rd, 5th... -> Right; 2nd, 4th, 6th... -> Left
           const gridCols = hasMultipleRows ? colsPerRow : singleRowCols;
@@ -177,10 +183,10 @@ export const CategoryWindowsTabs: React.FC<CategoryWindowsTabsProps> = ({
       </div>
 
       {/* Connected Windows panel */}
-      <div className="bg-zinc-900/90 border border-white/10 rounded-b-2xl sm:rounded-b-3xl p-3 sm:p-5 space-y-4 shadow-xl">
+      <div className={cn("bg-zinc-900/90 border border-white/10 rounded-b-2xl sm:rounded-b-3xl p-3 sm:p-5 space-y-4 shadow-xl", panelClassName)}>
         {/* Sub-teams bar when active category has multiple teams */}
         {activeCategoryTab && activeCategoryTab.subTeams && activeCategoryTab.subTeams.length > 1 && (
-          <div className="flex items-center gap-2 overflow-x-auto pb-3 border-b border-white/10 scrollbar-none">
+          <div className={cn("flex items-center gap-2 overflow-x-auto pb-3 border-b border-white/10 scrollbar-none", subTeamsClassName)}>
             <span className="text-[11px] font-black uppercase text-zinc-500 tracking-wider shrink-0">
               Equipos {activeCategoryTab.label}:
             </span>

@@ -27,9 +27,11 @@ import {
   Users,
   Shirt
 } from 'lucide-react';
-import { ClubProfile, Team, getCleanBaseName, getClubShortAlias } from '../types';
+import { ClubProfile, Player, Team, getCleanBaseName, getClubShortAlias, normalizePlayerPosition, toCanonicalTeamCategory } from '../types';
 import { localDataService } from '../services/localDataService';
 import { searchLiveFCF, fetchLiveFCFClub, fetchLiveFCFCamp, FCF_CATALAN_CLUBS_DIRECTORY } from '../lib/fcfLookup';
+import { resolveValidFcfId } from '../lib/playerDeduplication';
+import { generatePlayerAvatarPng } from '../utils/crestCanvasGenerator';
 import { compressImage } from '../services/imageService';
 import { ImageCropModal } from './ImageCropModal';
 import { downscaleImageBeforeCrop } from '../lib/cropUtils';
@@ -44,6 +46,10 @@ interface ClubProfileModalProps {
   clubProfile?: ClubProfile;
   onSaveClubProfile: (profile: ClubProfile, applyToLocalTeams?: boolean) => Promise<void>;
   teams?: Team[];
+  players?: Player[];
+  setTeams?: React.Dispatch<React.SetStateAction<Team[]>>;
+  setPlayers?: React.Dispatch<React.SetStateAction<Player[]>>;
+  setToast?: (toast: { message: string; type: 'success' | 'error' | 'info' } | null) => void;
   t: (key: string) => string;
   initialSearchMode?: boolean;
 }
@@ -54,6 +60,10 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
   clubProfile,
   onSaveClubProfile,
   teams = [],
+  players = [],
+  setTeams,
+  setPlayers,
+  setToast,
   t,
   initialSearchMode = false
 }) => {
@@ -101,6 +111,7 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
   const [cropTarget, setCropTarget] = useState<'logo' | 'appIcon'>('logo');
   const [activeTab, setActiveTab] = useState<'info' | 'location' | 'contact' | 'branding' | 'kits' | 'teams'>('info');
   const [loadingTeams, setLoadingTeams] = useState(false);
+  const [isSavingAllTeams, setIsSavingAllTeams] = useState(false);
   const [selectedSeason, setSelectedSeason] = useState<string>('2026-2027');
   const [importedTeamCodes, setImportedTeamCodes] = useState<Set<string>>(new Set());
 
@@ -134,91 +145,235 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
     fetchClubTeamsForSeason(season, true);
   };
 
+  const buildClubTeamAndPlayers = (
+    teamItem: any,
+    existingTeamsPool: Team[],
+    existingPlayersPool: Player[]
+  ): { teamToSave: Team; playersToSave: Player[]; code: string } => {
+    const code = String(teamItem.codequipo || teamItem.id || '').trim();
+    const teamName = (teamItem.nombre_equipo || teamItem.nombre || teamItem.name || 'Equipo Club').trim();
+    const cleanBase = getCleanBaseName(teamName);
+    const trailingLetterMatch = teamName.match(/(?:^|\s|["'])([A-F])(?:["']|$)/i);
+    const letterRaw = String(teamItem.letra_equipo || teamItem.letra || teamItem.letter || (trailingLetterMatch ? trailingLetterMatch[1] : '')).toUpperCase().trim();
+    const letter = letterRaw || undefined;
+
+    const rawCat = String(teamItem.categoria_nombre || teamItem.category || '').trim();
+    const combinedText = `${teamName} ${rawCat}`;
+    const isFem = Boolean(teamItem.isFemenino || /femeni|femení|femenin|\bdona\b|\bdones\b|femenina/i.test(combinedText));
+    let canonicalCat = rawCat ? toCanonicalTeamCategory(rawCat) : toCanonicalTeamCategory(teamName);
+    if (!canonicalCat || canonicalCat === 'Senior') {
+      const fromName = toCanonicalTeamCategory(teamName);
+      if (fromName && fromName !== 'Senior') canonicalCat = fromName;
+    }
+    if (isFem && !/femenin/i.test(canonicalCat)) {
+      canonicalCat = canonicalCat === 'Senior' ? 'Senior Femenino' : `${canonicalCat} Femenino`;
+    }
+
+    const grpId = String(teamItem.grupId || teamItem.codGrupo || (teamItem.realGroups && teamItem.realGroups[0]?.grupId) || '').trim();
+    const compId = String(teamItem.competicioId || (teamItem.realGroups && teamItem.realGroups[0]?.competicioId) || '').trim();
+    const clubCode = formData.fcfClubCode || formData.fcfClubId || '15788';
+
+    const existing = existingTeamsPool.find(t =>
+      !t.isRival && (t.season || '2026-2027') === selectedSeason && (
+        (code && (t.fcfTeamId === code || t.codequipo === code)) ||
+        (getCleanBaseName(t.name).toLowerCase() === cleanBase.toLowerCase() &&
+          (t.letter || '').toUpperCase() === (letter || '') &&
+          toCanonicalTeamCategory(t.category || '').toLowerCase() === canonicalCat.toLowerCase())
+      )
+    );
+
+    const seasonSlug = selectedSeason.replace(/[^a-zA-Z0-9]/g, '_');
+    const targetId = existing ? existing.id : (code ? `team_${code}_${seasonSlug}` : ('team_' + Math.random().toString(36).substr(2, 9)));
+    const teamKits = mergeIncomingAndExistingKits(
+      (Array.isArray(teamItem.kits) && teamItem.kits.length > 0) ? teamItem.kits : (fcfDetectedData?.kits || []),
+      existing?.kits,
+      formData.kits
+    );
+    const k0 = teamKits[0];
+    const primaryColor = k0?.COLOR_CAMISETA1 || formData.primaryColor || existing?.primaryColor || '#10b981';
+    const teamToSave: Team = {
+      ...(existing || {}),
+      id: targetId,
+      name: cleanBase,
+      category: canonicalCat,
+      isFemenino: isFem || undefined,
+      letter,
+      isRival: false,
+      userId: 'offline',
+      logoUrl: formData.logoUrl || teamItem.logoUrl || existing?.logoUrl || '',
+      primaryColor,
+      secondaryColor: k0?.COLOR_CAMISETA2 || teamKits[1]?.COLOR_CAMISETA1 || formData.secondaryColor || existing?.secondaryColor || '#047857',
+      venue: formData.venue || existing?.venue || '',
+      streetAddress: formData.address || existing?.streetAddress || '',
+      city: formData.city || existing?.city || '',
+      postalCode: formData.postalCode || existing?.postalCode || '',
+      province: formData.province || existing?.province || '',
+      fcfClubId: clubCode,
+      fcfClubCode: clubCode,
+      fcfTeamId: code || existing?.fcfTeamId,
+      codequipo: code || existing?.codequipo,
+      fcfGroupId: grpId || existing?.fcfGroupId,
+      grupId: grpId || existing?.grupId,
+      fcfCompetitionId: compId || existing?.fcfCompetitionId,
+      season: selectedSeason,
+      avatarDisplayMode: existing?.avatarDisplayMode || 'fullName',
+      kits: teamKits
+    };
+
+    const playersToSave: Player[] = [];
+    if (Array.isArray(teamItem.players) && teamItem.players.length > 0) {
+      const existingTeamPlayers = existingPlayersPool.filter(p => p.teamId === targetId);
+      for (const p of teamItem.players) {
+        const pName = (p.name || p.nombre || '').trim();
+        if (!pName) continue;
+        const rawPos = p.position || (p.isGoalkeeper ? 'GK' : 'ALA');
+        const normalizedPos = normalizePlayerPosition(rawPos);
+        const dorsalNum = Number(p.number ?? p.dorsal ?? 0) || 0;
+        const idFcf = resolveValidFcfId(p.idFcf || p.idjugador || p.id, pName);
+
+        const existingPlayer = existingTeamPlayers.find(ep =>
+          (ep.idFcf && ep.idFcf === idFcf) ||
+          ep.name.toLowerCase().trim() === pName.toLowerCase()
+        );
+        if (existingPlayer) continue;
+
+        const pId = 'p_' + Math.random().toString(36).substr(2, 9);
+        const newPlayer: Player = {
+          id: pId,
+          teamId: targetId,
+          originalTeamId: targetId,
+          name: pName,
+          number: dorsalNum,
+          position: normalizedPos,
+          status: 'squad',
+          isCaptain: false,
+          gender: isFem ? 'F' : 'M',
+          isFemenino: isFem || undefined,
+          idFcf,
+          photoUrl: p.photoUrl || generatePlayerAvatarPng(dorsalNum, pName, primaryColor),
+          stats: { goals: 0, assists: 0, yellowCards: 0, redCards: 0, fouls: 0, minutesPlayed: 0, matchesPlayed: 0 }
+        };
+        playersToSave.push(newPlayer);
+        existingTeamPlayers.push(newPlayer);
+      }
+    }
+
+    return { teamToSave, playersToSave, code };
+  };
+
   const handleSaveTeamToClub = async (teamItem: any) => {
     try {
-      const code = String(teamItem.codequipo || teamItem.id || '');
-      const teamName = teamItem.nombre_equipo || teamItem.nombre || teamItem.name || 'Equipo Club';
-      const cleanBase = getCleanBaseName(teamName);
-      const letter = (teamItem.letra_equipo || teamItem.letra || teamItem.letter || '').toUpperCase() || undefined;
-      const cat = teamItem.categoria_nombre || teamItem.category || 'Senior';
-      const grpId = String(teamItem.grupId || teamItem.codGrupo || (teamItem.realGroups && teamItem.realGroups[0]?.grupId) || '');
-      const compId = String(teamItem.competicioId || (teamItem.realGroups && teamItem.realGroups[0]?.competicioId) || '');
-      const clubCode = formData.fcfClubCode || formData.fcfClubId || '15788';
+      const [idbTeams, idbPlayers] = await Promise.all([
+        localDataService.getAll<Team>('teams'),
+        localDataService.getAll<Player>('players'),
+      ]);
+      const existingTeamsPool = idbTeams.length > 0 ? idbTeams : teams;
+      const existingPlayersPool = idbPlayers.length > 0 ? idbPlayers : players;
 
-      const existing = teams.find(t => 
-        !t.isRival && (t.season || '2026-2027') === selectedSeason && (
-          (code && (t.fcfTeamId === code || t.codequipo === code)) ||
-          (getCleanBaseName(t.name).toLowerCase() === cleanBase.toLowerCase() && t.letter === letter && t.category === cat)
-        )
+      const { teamToSave, playersToSave, code } = buildClubTeamAndPlayers(
+        teamItem,
+        existingTeamsPool,
+        existingPlayersPool
       );
 
-      const seasonSlug = selectedSeason.replace(/[^a-zA-Z0-9]/g, '_');
-      const targetId = existing ? existing.id : (code ? `team_${code}_${seasonSlug}` : ('team_' + Math.random().toString(36).substr(2, 9)));
-      const teamKits = mergeIncomingAndExistingKits(
-        (Array.isArray(teamItem.kits) && teamItem.kits.length > 0) ? teamItem.kits : (fcfDetectedData?.kits || []),
-        existing?.kits,
-        formData.kits
-      );
-      const k0 = teamKits[0];
-      const teamToSave: Team = {
-        ...(existing || {}),
-        id: targetId,
-        name: cleanBase,
-        category: cat,
-        letter: letter,
-        isRival: false,
-        userId: 'offline',
-        logoUrl: formData.logoUrl || teamItem.logoUrl || existing?.logoUrl || '',
-        primaryColor: k0?.COLOR_CAMISETA1 || formData.primaryColor || existing?.primaryColor || '#10b981',
-        secondaryColor: k0?.COLOR_CAMISETA2 || teamKits[1]?.COLOR_CAMISETA1 || formData.secondaryColor || existing?.secondaryColor || '#047857',
-        venue: formData.venue || existing?.venue || '',
-        streetAddress: formData.address || existing?.streetAddress || '',
-        city: formData.city || existing?.city || '',
-        postalCode: formData.postalCode || existing?.postalCode || '',
-        province: formData.province || existing?.province || '',
-        fcfClubId: clubCode,
-        fcfClubCode: clubCode,
-        fcfTeamId: code,
-        codequipo: code,
-        fcfGroupId: grpId,
-        grupId: grpId,
-        fcfCompetitionId: compId,
-        season: selectedSeason,
-        avatarDisplayMode: existing?.avatarDisplayMode || 'fullName',
-        kits: teamKits
-      };
-
-      await localDataService.save('teams', targetId, teamToSave);
-
-      // Save any players recovered from match actas
-      if (Array.isArray(teamItem.players) && teamItem.players.length > 0) {
-        for (const p of teamItem.players) {
-          const pName = (p.name || p.nombre || '').trim();
-          if (!pName) continue;
-          const isGK = p.position === 'Porter' || p.position === 'Portero' || p.isGoalkeeper;
-          const pId = 'p_' + Math.random().toString(36).substr(2, 9);
-          const newPlayer = {
-            id: pId,
-            teamId: targetId,
-            name: pName,
-            number: p.number || (p.dorsal ? parseInt(p.dorsal, 10) : 0) || 0,
-            position: isGK ? 'GK' : 'ALA',
-            stats: { goals: 0, assists: 0, yellowCards: 0, redCards: 0, fouls: 0, minutesPlayed: 0, matchesPlayed: 0 }
-          };
-          await localDataService.save('players', pId, newPlayer);
-        }
+      await localDataService.save('teams', teamToSave.id, teamToSave);
+      if (playersToSave.length > 0) {
+        await localDataService.saveAll('players', playersToSave);
       }
 
-      setImportedTeamCodes(prev => new Set(prev).add(`${selectedSeason}_${code}`));
+      if (setTeams) {
+        setTeams(prev => {
+          const mergedMap = new Map<string, Team>(existingTeamsPool.map(t => [t.id, t]));
+          prev.forEach(t => { if (!mergedMap.has(t.id)) mergedMap.set(t.id, t); });
+          mergedMap.set(teamToSave.id, teamToSave);
+          return Array.from(mergedMap.values());
+        });
+      }
+      if (setPlayers && playersToSave.length > 0) {
+        setPlayers(prev => {
+          const mergedMap = new Map<string, Player>(existingPlayersPool.map(p => [p.id, p]));
+          prev.forEach(p => { if (!mergedMap.has(p.id)) mergedMap.set(p.id, p); });
+          playersToSave.forEach(p => mergedMap.set(p.id, p));
+          return Array.from(mergedMap.values());
+        });
+      }
+
+      if (code) {
+        setImportedTeamCodes(prev => new Set(prev).add(`${selectedSeason}_${code}`));
+      }
+      setToast?.({ message: `✅ Equipo "${teamToSave.name}" (${teamToSave.category}) guardado en Mi Club`, type: 'success' });
     } catch (e) {
       console.error('Error saving club team:', e);
+      setToast?.({ message: 'Error al guardar el equipo en Mi Club', type: 'error' });
     }
   };
 
   const handleSaveAllClubTeams = async () => {
     const list = fcfDetectedData?.teams || [];
-    for (const item of list) {
-      await handleSaveTeamToClub(item);
+    if (list.length === 0 || isSavingAllTeams) return;
+    setIsSavingAllTeams(true);
+    try {
+      const [idbTeams, idbPlayers] = await Promise.all([
+        localDataService.getAll<Team>('teams'),
+        localDataService.getAll<Player>('players'),
+      ]);
+      const workingTeams = [...(idbTeams.length > 0 ? idbTeams : teams)];
+      const workingPlayers = [...(idbPlayers.length > 0 ? idbPlayers : players)];
+      const teamsToPersist: Team[] = [];
+      const playersToPersist: Player[] = [];
+      const savedCodes: string[] = [];
+
+      for (const item of list) {
+        const { teamToSave, playersToSave, code } = buildClubTeamAndPlayers(item, workingTeams, workingPlayers);
+        const existingIdx = workingTeams.findIndex(t => t.id === teamToSave.id);
+        if (existingIdx >= 0) workingTeams[existingIdx] = teamToSave;
+        else workingTeams.push(teamToSave);
+        teamsToPersist.push(teamToSave);
+
+        if (playersToSave.length > 0) {
+          workingPlayers.push(...playersToSave);
+          playersToPersist.push(...playersToSave);
+        }
+        if (code) savedCodes.push(`${selectedSeason}_${code}`);
+      }
+
+      if (teamsToPersist.length > 0) {
+        await localDataService.saveAll('teams', teamsToPersist);
+      }
+      if (playersToPersist.length > 0) {
+        await localDataService.saveAll('players', playersToPersist);
+      }
+
+      if (setTeams) {
+        setTeams(prev => {
+          const mergedMap = new Map<string, Team>(prev.map(t => [t.id, t]));
+          workingTeams.forEach(t => mergedMap.set(t.id, t));
+          return Array.from(mergedMap.values());
+        });
+      }
+      if (setPlayers && playersToPersist.length > 0) {
+        setPlayers(prev => {
+          const mergedMap = new Map<string, Player>(prev.map(p => [p.id, p]));
+          workingPlayers.forEach(p => mergedMap.set(p.id, p));
+          return Array.from(mergedMap.values());
+        });
+      }
+
+      setImportedTeamCodes(prev => {
+        const next = new Set(prev);
+        savedCodes.forEach(c => next.add(c));
+        return next;
+      });
+
+      setToast?.({
+        message: `✅ ${teamsToPersist.length} equipos guardados en Mi Club (${selectedSeason})`,
+        type: 'success'
+      });
+    } catch (e) {
+      console.error('Error saving all club teams:', e);
+      setToast?.({ message: 'Error al guardar todos los equipos del club', type: 'error' });
+    } finally {
+      setIsSavingAllTeams(false);
     }
   };
 
@@ -1358,10 +1513,15 @@ export const ClubProfileModal: React.FC<ClubProfileModalProps> = ({
                       <button
                         type="button"
                         onClick={handleSaveAllClubTeams}
-                        className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-black font-black text-xs flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer shrink-0"
+                        disabled={isSavingAllTeams}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-60 text-black font-black text-xs flex items-center gap-1.5 transition-all shadow-md active:scale-95 cursor-pointer shrink-0"
                       >
-                        <Check className="w-3.5 h-3.5 stroke-[3]" />
-                        <span>Guardar Todos en Mi Club ({selectedSeason})</span>
+                        {isSavingAllTeams ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Check className="w-3.5 h-3.5 stroke-[3]" />
+                        )}
+                        <span>{isSavingAllTeams ? 'Guardando...' : `Guardar Todos en Mi Club (${selectedSeason})`}</span>
                       </button>
                     )}
                   </div>

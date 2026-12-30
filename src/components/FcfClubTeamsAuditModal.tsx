@@ -143,7 +143,7 @@ interface FcfClubTeamsAuditModalProps {
   currentSeason?: string;
   onSelectGroup?: (compId: string, grupId: string, discId?: string, seasonId?: string, targetTeam?: { codequipo?: string; clubId?: string; name: string; category?: string; letter?: string; players: FcfAuditPlayerItem[] }) => void;
   onSyncGroupToCompetition?: (groupInfo: { competicioId: string; grupId: string; compName: string; groupName: string; seasonId?: string; seasonYear?: string }, targetTeam?: { codequipo?: string; clubId?: string; name: string; category?: string; division?: string; letter?: string; isFemenino?: boolean; players?: any[]; technicalStaff?: any[]; technicalTeam?: any[]; matches?: any[]; kits?: any[] }) => Promise<any> | void;
-  onSyncAllClubGroups?: (teamsWithGroups: Array<{ team: FcfAuditTeamItem; chosenGroup: any }>) => Promise<void> | void;
+  onSyncAllClubGroups?: (teamsWithGroups: Array<{ team: FcfAuditTeamItem; chosenGroup: any }>) => Promise<any> | void;
   allMyClubGroups?: any[];
   allLocalTeams?: any[];
   allLocalPlayers?: any[];
@@ -933,8 +933,11 @@ export const FcfClubTeamsAuditModal: React.FC<FcfClubTeamsAuditModalProps> = ({
 
   const handleSyncAll = async () => {
     if (!onSyncAllClubGroups) return;
-    
-    const teamsWithGroups = filteredTeams.map(team => {
+
+    const targetTeams = syncScope === 'all' ? teams : filteredTeams;
+    const skippedNoGroupTeams: string[] = [];
+
+    const teamsWithGroups = targetTeams.map(team => {
       const displayGroupOptions = (team.realGroups || []).map(rg => ({
         grupId: rg.grupId,
         groupName: rg.groupName,
@@ -944,8 +947,11 @@ export const FcfClubTeamsAuditModal: React.FC<FcfClubTeamsAuditModalProps> = ({
         discCode: team.isFemenino ? '19308236-fem' : '19308236',
         seasonCode: seasonYearToFcfTemporadaId(filterSeason !== 'all' ? filterSeason : (rg.seasonYear || '2026-2027'))
       }));
-      const selectedGrupId = selectedGroupMap[team.codequipo] || (filterGroup !== 'all' ? filterGroup : displayGroupOptions[0]?.grupId);
+      const selectedGrupId = selectedGroupMap[team.codequipo] || (syncScope !== 'all' && filterGroup !== 'all' ? filterGroup : displayGroupOptions[0]?.grupId);
       const chosen = displayGroupOptions.find(g => g.grupId === selectedGrupId) || displayGroupOptions[0];
+      if (!chosen) {
+        skippedNoGroupTeams.push(team.nombre_equipo || team.codequipo);
+      }
       const activePlayers = (team.players || []).filter(p => !excludedPlayersMap[team.codequipo]?.[p.name]);
       const activeStaff = (team.technicalStaff || []).filter(s => !excludedStaffMap[team.codequipo]?.[s.name]);
       return {
@@ -964,12 +970,31 @@ export const FcfClubTeamsAuditModal: React.FC<FcfClubTeamsAuditModalProps> = ({
       let leaguesSynced = 0;
       let officialSynced = 0;
       let friendliesSynced = 0;
+      let blockedCount = 0;
+      let failedCount = 0;
+      let issueDetails: string[] = [];
+      let hydratedActasCount = 0;
+      let pendingActasCount = 0;
+      let queuedRivalActasCount = 0;
 
       if ((syncScope === 'all' || syncScope === 'leagues' || syncScope === 'official') && teamsWithGroups.length > 0) {
-        await onSyncAllClubGroups(teamsWithGroups);
-        leaguesSynced = teamsWithGroups.length;
+        const batchResult = await onSyncAllClubGroups(teamsWithGroups);
+        if (batchResult && Array.isArray(batchResult.syncedTeams)) {
+          leaguesSynced = batchResult.syncedTeams.length;
+          blockedCount = Array.isArray(batchResult.blockedTeams) ? batchResult.blockedTeams.length : 0;
+          failedCount = Array.isArray(batchResult.failedTeams) ? batchResult.failedTeams.length : 0;
+          issueDetails = [
+            ...(batchResult.blockedTeams || []).map((b: any) => `${b.name}: ${b.reason}`),
+            ...(batchResult.failedTeams || []).map((f: any) => `${f.name}: ${f.reason}`)
+          ];
+          hydratedActasCount = Number(batchResult.totalHydratedActas || 0);
+          pendingActasCount = Number(batchResult.totalPendingPriorityActas || 0);
+          queuedRivalActasCount = Number(batchResult.queuedRivalActas || 0);
+        } else {
+          leaguesSynced = teamsWithGroups.length;
+        }
       }
-      
+
       if ((syncScope === 'all' || syncScope === 'official') && onImportOfficialMatches) {
         const syncedTeamGroupSet = new Set(
           syncScope === 'all'
@@ -980,7 +1005,7 @@ export const FcfClubTeamsAuditModal: React.FC<FcfClubTeamsAuditModalProps> = ({
           syncScope === 'all' ? teamsWithGroups.map(twg => String(twg.team.codequipo)) : []
         );
 
-        const targetTeamsForMatches = filteredTeams.length > 0 ? filteredTeams : teams;
+        const targetTeamsForMatches = targetTeams.length > 0 ? targetTeams : teams;
         const allMatchesToImport = targetTeamsForMatches.flatMap(t => {
           const teamSeason = filterSeason !== 'all' ? filterSeason : (t.seasonYear || '2026-2027');
           return (t.matches || []).filter(m => {
@@ -1013,7 +1038,7 @@ export const FcfClubTeamsAuditModal: React.FC<FcfClubTeamsAuditModalProps> = ({
             teamLetter: t.letra_equipo
           }));
         });
-        
+
         if (allMatchesToImport.length > 0) {
           await onImportOfficialMatches(allMatchesToImport);
           officialSynced = allMatchesToImport.length;
@@ -1024,13 +1049,27 @@ export const FcfClubTeamsAuditModal: React.FC<FcfClubTeamsAuditModalProps> = ({
         }
       }
 
-      if (leaguesSynced > 0 || officialSynced > 0) {
+      const totalIssues = blockedCount + failedCount;
+      const skippedText = skippedNoGroupTeams.length > 0
+        ? ` · ${skippedNoGroupTeams.length} sin grupo de liga (${skippedNoGroupTeams.slice(0, 2).join(', ')})`
+        : '';
+      const actasText = hydratedActasCount > 0 || pendingActasCount > 0
+        ? ` · ${hydratedActasCount} actas propias descargadas${pendingActasCount > 0 ? ` (${pendingActasCount} pendientes)` : ''}`
+        : '';
+      const rivalText = queuedRivalActasCount > 0 ? ` · ${queuedRivalActasCount} actas de rivales en cola` : '';
+
+      if (totalIssues > 0) {
+        setAuditNotification({
+          type: 'error',
+          message: `${leaguesSynced} ligas sincronizadas, ${totalIssues} con incidencias (${issueDetails.slice(0, 2).join(' | ')})${skippedText}${actasText}.`
+        });
+      } else if (leaguesSynced > 0 || officialSynced > 0) {
         setAuditNotification({
           type: 'success',
-          message: `Sincronización completada: ${leaguesSynced > 0 ? `${leaguesSynced} grupos oficiales completos (todos los partidos del grupo y actas)` : ''}${leaguesSynced > 0 && officialSynced > 0 ? ' y ' : ''}${officialSynced > 0 ? `${officialSynced} partidos del club (${friendliesSynced} amistosos/copa)` : ''}.`
+          message: `Sincronización completada: ${leaguesSynced > 0 ? `${leaguesSynced} ligas oficiales` : ''}${leaguesSynced > 0 && officialSynced > 0 ? ' y ' : ''}${officialSynced > 0 ? `${officialSynced} partidos sueltos (${friendliesSynced} amistosos/copa)` : ''}${skippedText}${actasText}${rivalText}.`
         });
       } else {
-        setAuditNotification({ type: 'info', message: 'No se encontraron nuevos datos para sincronizar con el filtro actual.' });
+        setAuditNotification({ type: 'info', message: `No se encontraron nuevos datos para sincronizar${skippedText}.` });
       }
     } finally {
       setIsSyncingAll(false);
@@ -1155,7 +1194,7 @@ export const FcfClubTeamsAuditModal: React.FC<FcfClubTeamsAuditModalProps> = ({
                       className="flex-1 px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[11px] flex items-center justify-center gap-1 cursor-pointer transition-all"
                     >
                       <Trophy className={cn("w-3.5 h-3.5 fill-white", isSyncingAll && "animate-spin")} />
-                      <span>{isSyncingAll ? "Sincronizando..." : "Sincronizar"}</span>
+                      <span>{isSyncingAll ? "Sincronizando..." : `Sincronizar (${syncScope === 'all' ? teams.length : filteredTeams.length})`}</span>
                     </button>
                   </div>
                 )}

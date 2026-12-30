@@ -258,5 +258,58 @@ export const mergeFcfMatchFeeds = (primaryList: any[], secondaryList: any[]): an
 
   (Array.isArray(primaryList) ? primaryList : []).forEach(addItem);
   (Array.isArray(secondaryList) ? secondaryList : []).forEach(addItem);
-  return mergedItems;
+  return mergedItems.map(sanitizeFutureUnplayedMatch);
+};
+
+export const isFutureMatchDate = (dateStr?: string): boolean => {
+  if (!dateStr) return false;
+  let d: Date | null = null;
+  const s = String(dateStr).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    d = new Date(`${s}T00:00:00`);
+  } else if (/^\d{2}\/\d{2}\/\d{4}$/.test(s)) {
+    const parts = s.split('/');
+    d = new Date(`${parts[2]}-${parts[1]}-${parts[0]}T00:00:00`);
+  } else {
+    d = new Date(s);
+    if (!isNaN(d.getTime())) {
+      d.setHours(0, 0, 0, 0);
+    }
+  }
+  if (!d || isNaN(d.getTime())) return false;
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return d.getTime() > today.getTime();
+};
+
+export const sanitizeFutureUnplayedMatch = <T extends Record<string, any>>(match: T): T => {
+  if (!match) return match;
+  if (match.manualEdit || match.userModified || match.hasLiveStatsRecorded) {
+    return match;
+  }
+  const hasRealActa = (val: unknown): boolean => {
+    const s = String(val || '').trim();
+    return isValidCodActa(s) && !s.toLowerCase().startsWith('synthetic');
+  };
+  const hasValidActa = hasRealActa(match.codActa) || hasRealActa(match.fcfActa);
+  if (hasValidActa) {
+    return match;
+  }
+  const isFinished = match.status === 'FINISHED' || (match.scoreA !== undefined && match.scoreB !== undefined);
+  const isZeroZeroDefault = (match.scoreA === 0 && match.scoreB === 0) || (match.homeScore === 0 && match.awayScore === 0);
+  const hasEventsOrGoals = (Array.isArray(match.events) && match.events.length > 0) || (Array.isArray(match.goals) && match.goals.length > 0);
+
+  if (isFutureMatchDate(match.date) && (isFinished || isZeroZeroDefault) && !hasEventsOrGoals) {
+    const sanitized: Record<string, any> = {
+      ...match,
+      status: 'SCHEDULED',
+      scoreA: undefined,
+      scoreB: undefined,
+      fcfMatchStatus: 'PENDENT',
+    };
+    if ('homeScore' in match) sanitized.homeScore = undefined;
+    if ('awayScore' in match) sanitized.awayScore = undefined;
+    return sanitized as T;
+  }
+  return match;
 };

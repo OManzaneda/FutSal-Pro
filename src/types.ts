@@ -56,7 +56,7 @@ export const PLAYER_STATUS_LABELS: Record<PlayerStatus, { label: string; badgeCo
   squad: { label: 'Plantilla', badgeColor: 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20', iconName: 'Users', group: 'active' },
   loan_season: { label: 'Cesión Temporada', badgeColor: 'bg-blue-500/10 text-blue-400 border-blue-500/20', iconName: 'ArrowRightLeft', group: 'active' },
   loan_temporary: { label: 'Cesión Puntual', badgeColor: 'bg-cyan-500/10 text-cyan-400 border-cyan-500/20', iconName: 'Clock', group: 'active' },
-  return_available: { label: 'Devolución disponible', badgeColor: 'bg-amber-500/10 text-amber-400 border-amber-500/20', iconName: 'Undo2', group: 'active' },
+  return_available: { label: 'Devolución disponible', badgeColor: 'bg-amber-500/10 text-amber-400 border-amber-500/20', iconName: 'Undo2', group: 'inactive' },
   loan_available: { label: 'Cesión Disponible', badgeColor: 'bg-indigo-500/10 text-indigo-400 border-indigo-500/20', iconName: 'Share2', group: 'inactive' },
   uncalled: { label: 'Desconvocado', badgeColor: 'bg-amber-500/10 text-amber-400 border-amber-500/20', iconName: 'Ban', group: 'inactive' },
   injured: { label: 'Lesionado', badgeColor: 'bg-rose-500/10 text-rose-400 border-rose-500/20', iconName: 'Stethoscope', group: 'inactive' },
@@ -98,8 +98,10 @@ export const getEffectivePlayerDisplayStatus = (
   player?: Pick<Player, 'status' | 'isInjured'> | null,
   resolvedBaseStatus?: PlayerStatus
 ): PlayerStatus => {
+  const base = resolvedBaseStatus || player?.status || 'squad';
+  if (base === 'dropped' || player?.status === 'dropped') return 'dropped';
   if (isPlayerInjured(player)) return 'injured';
-  return resolvedBaseStatus || player?.status || 'squad';
+  return base;
 };
 
 export interface TechnicalMember {
@@ -1045,6 +1047,9 @@ export interface Team {
   isRival?: boolean;
   userId?: string;
   tactics?: { id: string; x: number; y: number; label: string }[];
+  tacticsPitchView?: 'half' | 'full';
+  tacticsHalf?: { id: string; x: number; y: number; label: string }[];
+  tacticsFull?: { id: string; x: number; y: number; label: string }[];
   technicalTeam?: TechnicalMember[];
   isFavorite?: boolean;
   category?: string;
@@ -1105,6 +1110,7 @@ export interface Formation {
   name: string;
   playerIds: string[]; // 5 player IDs
   positions?: { id: string; x: number; y: number; label: string }[];
+  pitchView?: 'half' | 'full';
   userId?: string;
 }
 
@@ -1252,6 +1258,9 @@ export interface Match {
   swappedSides?: boolean;
   userId?: string;
   tactics?: { id: string; x: number; y: number; label: string }[];
+  tacticsPitchView?: 'half' | 'full';
+  tacticsHalf?: { id: string; x: number; y: number; label: string }[];
+  tacticsFull?: { id: string; x: number; y: number; label: string }[];
   isBreak?: boolean;
   hasExtraTime?: boolean;
   penaltyShootout?: PenaltyShootoutState;
@@ -1288,6 +1297,50 @@ export interface Match {
   activeDataSource?: 'FCF_OFFICIAL' | 'APP_LIVE' | 'COMBINED';
   googleCalendarEventId?: string;
   fatigueControl?: FatigueControlSettings;
+  scheduledRotation?: ScheduledRotationState;
+  avatarDisplayMode?: 'firstName' | 'firstSurname' | 'fullName' | 'alias';
+}
+
+export interface ScheduledRotationSwap {
+  id: string;
+  period: number; // 1-indexed period
+  timeInPeriodSec: number; // elapsed seconds inside period (e.g. 360 = 6:00)
+  absoluteTimeSec: number; // elapsed seconds across full match
+  timeFormatted: string; // e.g. '6:00'
+  inId: string;
+  inLabel: string;
+  inRole: string;
+  outId: string;
+  outLabel: string;
+  outRole: string;
+  status: 'PENDING' | 'EXECUTED' | 'SKIPPED';
+  executedAt?: number;
+  source?: 'PLAN' | 'AUTO_RECALC';
+}
+
+export interface ScheduledRotationState {
+  enabled: boolean; // Auto-sub unattended toggle (ON/OFF in Live)
+  intervalMinutes: number; // e.g. 3.0, 3.5, 4.0, 5.0
+  baseMethodX: number; // preferred base swap count (1-4)
+  autoAdjustSwapCount: boolean; // dynamic swap count per window
+  initialStarters: string[]; // 4 chosen outfield starter IDs for 0:00 (Period 1)
+  periodStarters?: Record<number, string[]>; // optional 4 chosen outfield starter IDs per period (1-indexed)
+  initialGkId?: string; // chosen goalkeeper ID for 0:00 (Period 1)
+  periodGkIds?: Record<number, string>; // optional chosen goalkeeper ID per period (1-indexed)
+  swaps: ScheduledRotationSwap[];
+  lastRecalculatedAt?: number;
+  lastRecalcReason?: string;
+  lastSwapBatch?: {
+    timeFormatted: string;
+    period: number;
+    swapIds: string[];
+    eventIds: string[];
+    prevLineup: string[];
+    lineupKey: 'lineupA' | 'lineupB';
+    prevSwapsSnapshot: ScheduledRotationSwap[];
+    executedAt: number;
+  };
+  updatedAt: number;
 }
 
 export type NavPosition = 'bottom' | 'top' | 'left' | 'right' | 'fullscreen';

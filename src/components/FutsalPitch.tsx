@@ -1,6 +1,6 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { User, UserMinus, ArrowRightLeft, Shield, Trophy } from 'lucide-react';
+import { User, UserMinus, ArrowRightLeft, Shield, Trophy, ArrowUp, ArrowDown } from 'lucide-react';
 import { Player, Team, MatchEvent, LiveAvatarSettings, DEFAULT_LIVE_AVATAR_SETTINGS, LiveViewLayout, getResolvedFatigueRedMinutes } from '../types';
 import { cn } from '../lib/utils';
 import { useTranslation } from '../translations';
@@ -10,149 +10,27 @@ import { STANDARD_FORMATIONS } from './TacticsEditor';
 import { formatPlayerNameWithSurname, getAvatarText } from '../lib/playerNameUtils';
 import { SoccerBallIcon } from './SoccerBallIcon';
 import { useLiveClockForMatch } from '../lib/liveClockStore';
+import {
+  FutsalHalfPitchMarkings,
+  FutsalFullPitchMarkings,
+  FutsalFullPitchHorizontalMarkings,
+  VISTA_C_GRID_ANCHORS,
+  VISTA_C_FULL_GRID_ANCHORS,
+  getVistaCSlotFromTacticPos,
+  isGkTacticPos,
+  convertTacticsForPitchView,
+  detectTacticsPitchView,
+  getVistaCPitchBg,
+  getVistaCPitchPattern,
+  PitchViewMode,
+} from './FutsalHalfPitchMarkings';
 
-/**
- * Realistic Futsal Goal with Net and Red-White Striped Posts/Crossbar
- * Matches the visual design from LiveViewC
- */
-const FutsalGoal: React.FC<{ orientation: 'top' | 'bottom' | 'left' | 'right'; className?: string }> = ({ orientation, className }) => {
-  const patternId = `futsal-pitch-net-${orientation}`;
-  
-  if (orientation === 'bottom') {
-    return (
-      <svg 
-        className={cn("w-[28%] min-w-[125px] sm:min-w-[140px] h-[22%] min-h-[72px] sm:min-h-[88px] pointer-events-none z-0 overflow-visible", className)}
-        viewBox="0 0 140 90"
-        preserveAspectRatio="none"
-      >
-        <defs>
-          <pattern id={patternId} width="8" height="8" patternUnits="userSpaceOnUse">
-            <path d="M 0 4 L 4 0 L 8 4 L 4 8 Z" fill="none" stroke="#ffffff" strokeWidth="0.8" strokeOpacity="0.4" />
-          </pattern>
-        </defs>
-        {/* Net Background */}
-        <rect x="0" y="0" width="140" height="90" fill="rgba(0, 0, 0, 0.35)" rx="4" />
-        <rect x="0" y="0" width="140" height="90" fill={`url(#${patternId})`} rx="4" />
-        
-        {/* Top Crossbar */}
-        <line x1="0" y1="0" x2="140" y2="0" stroke="#ffffff" strokeWidth="4.5" strokeLinecap="round" />
-        <line x1="25" y1="0" x2="50" y2="0" stroke="#ef4444" strokeWidth="4.5" />
-        <line x1="90" y1="0" x2="115" y2="0" stroke="#ef4444" strokeWidth="4.5" />
-        
-        {/* Left Post */}
-        <line x1="0" y1="0" x2="0" y2="90" stroke="#ffffff" strokeWidth="4.5" strokeLinecap="round" />
-        <line x1="0" y1="25" x2="0" y2="50" stroke="#ef4444" strokeWidth="4.5" />
-        <line x1="0" y1="70" x2="0" y2="90" stroke="#ef4444" strokeWidth="4.5" />
-        
-        {/* Right Post */}
-        <line x1="140" y1="0" x2="140" y2="90" stroke="#ffffff" strokeWidth="4.5" strokeLinecap="round" />
-        <line x1="140" y1="25" x2="140" y2="50" stroke="#ef4444" strokeWidth="4.5" />
-        <line x1="140" y1="70" x2="140" y2="90" stroke="#ef4444" strokeWidth="4.5" />
-        
-        {/* Goal Line */}
-        <line x1="0" y1="90" x2="140" y2="90" stroke="#ffffff" strokeWidth="4" />
-      </svg>
-    );
-  }
-
-  if (orientation === 'top') {
-    return (
-      <svg 
-        className={cn("w-[28%] min-w-[125px] sm:min-w-[140px] h-[22%] min-h-[72px] sm:min-h-[88px] pointer-events-none z-0 overflow-visible", className)}
-        viewBox="0 0 140 90"
-        preserveAspectRatio="none"
-      >
-        <defs>
-          <pattern id={patternId} width="8" height="8" patternUnits="userSpaceOnUse">
-            <path d="M 0 4 L 4 0 L 8 4 L 4 8 Z" fill="none" stroke="#ffffff" strokeWidth="0.8" strokeOpacity="0.4" />
-          </pattern>
-        </defs>
-        {/* Net Background */}
-        <rect x="0" y="0" width="140" height="90" fill="rgba(0, 0, 0, 0.35)" rx="4" />
-        <rect x="0" y="0" width="140" height="90" fill={`url(#${patternId})`} rx="4" />
-        
-        {/* Goal Line */}
-        <line x1="0" y1="0" x2="140" y2="0" stroke="#ffffff" strokeWidth="4" />
-        
-        {/* Left Post */}
-        <line x1="0" y1="0" x2="0" y2="90" stroke="#ffffff" strokeWidth="4.5" strokeLinecap="round" />
-        <line x1="0" y1="20" x2="0" y2="45" stroke="#ef4444" strokeWidth="4.5" />
-        <line x1="0" y1="65" x2="0" y2="90" stroke="#ef4444" strokeWidth="4.5" />
-        
-        {/* Right Post */}
-        <line x1="140" y1="0" x2="140" y2="90" stroke="#ffffff" strokeWidth="4.5" strokeLinecap="round" />
-        <line x1="140" y1="20" x2="140" y2="45" stroke="#ef4444" strokeWidth="4.5" />
-        <line x1="140" y1="65" x2="140" y2="90" stroke="#ef4444" strokeWidth="4.5" />
-        
-        {/* Crossbar */}
-        <line x1="0" y1="90" x2="140" y2="90" stroke="#ffffff" strokeWidth="4.5" strokeLinecap="round" />
-        <line x1="25" y1="90" x2="50" y2="90" stroke="#ef4444" strokeWidth="4.5" />
-        <line x1="90" y1="90" x2="115" y2="90" stroke="#ef4444" strokeWidth="4.5" />
-      </svg>
-    );
-  }
-
-  if (orientation === 'left') {
-    return (
-      <svg 
-        className={cn("w-[22%] min-w-[72px] sm:min-w-[88px] h-[28%] min-h-[125px] sm:min-h-[140px] pointer-events-none z-0 overflow-visible", className)}
-        viewBox="0 0 90 140"
-        preserveAspectRatio="none"
-      >
-        <defs>
-          <pattern id={patternId} width="8" height="8" patternUnits="userSpaceOnUse">
-            <path d="M 0 4 L 4 0 L 8 4 L 4 8 Z" fill="none" stroke="#ffffff" strokeWidth="0.8" strokeOpacity="0.4" />
-          </pattern>
-        </defs>
-        <rect x="0" y="0" width="90" height="140" fill="rgba(0, 0, 0, 0.35)" rx="4" />
-        <rect x="0" y="0" width="90" height="140" fill={`url(#${patternId})`} rx="4" />
-        {/* Goal Line */}
-        <line x1="0" y1="0" x2="0" y2="140" stroke="#ffffff" strokeWidth="4" />
-        {/* Top Post */}
-        <line x1="0" y1="0" x2="90" y2="0" stroke="#ffffff" strokeWidth="4.5" strokeLinecap="round" />
-        <line x1="20" y1="0" x2="45" y2="0" stroke="#ef4444" strokeWidth="4.5" />
-        <line x1="65" y1="0" x2="90" y2="0" stroke="#ef4444" strokeWidth="4.5" />
-        {/* Bottom Post */}
-        <line x1="0" y1="140" x2="90" y2="140" stroke="#ffffff" strokeWidth="4.5" strokeLinecap="round" />
-        <line x1="20" y1="140" x2="45" y2="140" stroke="#ef4444" strokeWidth="4.5" />
-        <line x1="65" y1="140" x2="90" y2="140" stroke="#ef4444" strokeWidth="4.5" />
-        {/* Crossbar */}
-        <line x1="90" y1="0" x2="90" y2="140" stroke="#ffffff" strokeWidth="4.5" strokeLinecap="round" />
-        <line x1="90" y1="25" x2="90" y2="50" stroke="#ef4444" strokeWidth="4.5" />
-        <line x1="90" y1="90" x2="90" y2="115" stroke="#ef4444" strokeWidth="4.5" />
-      </svg>
-    );
-  }
-
-  // right
-  return (
-    <svg 
-      className={cn("w-[22%] min-w-[72px] sm:min-w-[88px] h-[28%] min-h-[125px] sm:min-h-[140px] pointer-events-none z-0 overflow-visible", className)}
-      viewBox="0 0 90 140"
-      preserveAspectRatio="none"
-    >
-      <defs>
-        <pattern id={patternId} width="8" height="8" patternUnits="userSpaceOnUse">
-          <path d="M 0 4 L 4 0 L 8 4 L 4 8 Z" fill="none" stroke="#ffffff" strokeWidth="0.8" strokeOpacity="0.4" />
-        </pattern>
-      </defs>
-      <rect x="0" y="0" width="90" height="140" fill="rgba(0, 0, 0, 0.35)" rx="4" />
-      <rect x="0" y="0" width="90" height="140" fill={`url(#${patternId})`} rx="4" />
-      {/* Crossbar */}
-      <line x1="0" y1="0" x2="0" y2="140" stroke="#ffffff" strokeWidth="4.5" strokeLinecap="round" />
-      <line x1="0" y1="25" x2="0" y2="50" stroke="#ef4444" strokeWidth="4.5" />
-      <line x1="0" y1="90" x2="0" y2="115" stroke="#ef4444" strokeWidth="4.5" />
-      {/* Top Post */}
-      <line x1="0" y1="0" x2="90" y2="0" stroke="#ffffff" strokeWidth="4.5" strokeLinecap="round" />
-      <line x1="45" y1="0" x2="70" y2="0" stroke="#ef4444" strokeWidth="4.5" />
-      {/* Bottom Post */}
-      <line x1="0" y1="140" x2="90" y2="140" stroke="#ffffff" strokeWidth="4.5" strokeLinecap="round" />
-      <line x1="45" y1="140" x2="70" y2="140" stroke="#ef4444" strokeWidth="4.5" />
-      {/* Goal Line */}
-      <line x1="90" y1="0" x2="90" y2="140" stroke="#ffffff" strokeWidth="4" />
-    </svg>
-  );
-};
+export interface AutoRotationHint {
+  direction: 'IN' | 'OUT';
+  isImminent: boolean;
+  remainingSec: number;
+  timeFormatted: string;
+}
 
 interface PitchPlayerProps {
   id?: string;
@@ -168,11 +46,13 @@ interface PitchPlayerProps {
   onUncall?: (id: string) => void;
   avatarSettings?: LiveAvatarSettings;
   teamAvatarDisplayMode?: 'firstName' | 'firstSurname' | 'fullName' | 'alias';
+  matchAvatarDisplayMode?: 'firstName' | 'firstSurname' | 'fullName' | 'alias';
   currentMatchTime?: number;
   teamAverageTimePlayed?: number;
   isLeastMinutesOnBench?: boolean;
   isBenchReady?: boolean;
   forceFullScale?: boolean;
+  matchPitchScale?: boolean;
   isGkPosition?: boolean;
   disableStatusTrafficLight?: boolean;
   viewingTeamId?: string;
@@ -182,6 +62,7 @@ interface PitchPlayerProps {
   matchPlayerNumber?: number;
   onDoubleClick?: (id: string) => void;
   matchId?: string;
+  autoRotationHint?: AutoRotationHint | null;
 }
 
 export function parsePositionToAngle(posString?: string | number, fallbackAngle = 0): number {
@@ -246,7 +127,12 @@ const formatTime = (seconds: number) => {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 };
 
-const PitchPlayerComponent: React.FC<PitchPlayerProps> = ({ 
+const PitchPlayerComponent: React.FC<PitchPlayerProps> = (props) => {
+  if (!props.player || !props.player.id) return null;
+  return <PitchPlayerInner {...props} />;
+};
+
+const PitchPlayerInner: React.FC<PitchPlayerProps> = ({ 
   id, 
   player, 
   isHome, 
@@ -260,11 +146,13 @@ const PitchPlayerComponent: React.FC<PitchPlayerProps> = ({
   onUncall,
   avatarSettings = DEFAULT_LIVE_AVATAR_SETTINGS,
   teamAvatarDisplayMode,
+  matchAvatarDisplayMode,
   currentMatchTime,
   teamAverageTimePlayed,
   isLeastMinutesOnBench,
   isBenchReady,
   forceFullScale = false,
+  matchPitchScale = false,
   isGkPosition,
   disableStatusTrafficLight = false,
   viewingTeamId,
@@ -273,15 +161,14 @@ const PitchPlayerComponent: React.FC<PitchPlayerProps> = ({
   isCaptain,
   matchPlayerNumber,
   onDoubleClick,
-  matchId
+  matchId,
+  autoRotationHint
 }) => {
   const resolvedMatchId = React.useMemo(
     () => matchId || matchEvents?.find(e => e?.matchId)?.matchId || null,
     [matchId, matchEvents]
   );
   const liveClock = useLiveClockForMatch(resolvedMatchId);
-
-  if (!player || !player.id) return null;
 
   const propMatchTime = typeof currentMatchTime === 'number' && Number.isFinite(currentMatchTime) ? currentMatchTime : 0;
   const isLiveTickActive = Boolean(
@@ -322,7 +209,8 @@ const PitchPlayerComponent: React.FC<PitchPlayerProps> = ({
   const currentSettings = {
     ...DEFAULT_LIVE_AVATAR_SETTINGS,
     ...avatarSettings,
-    ...(teamAvatarDisplayMode ? { avatarDisplayMode: teamAvatarDisplayMode } : {})
+    ...(teamAvatarDisplayMode ? { avatarDisplayMode: teamAvatarDisplayMode } : {}),
+    ...(matchAvatarDisplayMode ? { avatarDisplayMode: matchAvatarDisplayMode } : {})
   };
 
   // Precompute last entry timestamp on pitch when events change (avoids scanning matchEvents every second)
@@ -781,7 +669,7 @@ const PitchPlayerComponent: React.FC<PitchPlayerProps> = ({
       className={cn(
         "relative flex flex-col items-center select-none touch-manipulation",
         hasRedCard ? "cursor-not-allowed opacity-60" : "cursor-pointer group",
-        forceFullScale ? "scale-100" : (isOnPitch && "scale-[0.84] sm:scale-95 md:scale-100"),
+        forceFullScale ? "scale-100" : ((isOnPitch || matchPitchScale) && "scale-[0.84] sm:scale-95 md:scale-100"),
         isHome ? "text-blue-100" : "text-red-100",
         isPending && "scale-105",
         isSelected && "scale-105 z-10"
@@ -836,6 +724,32 @@ const PitchPlayerComponent: React.FC<PitchPlayerProps> = ({
             <User className="w-8 h-8 text-zinc-600/70 pointer-events-none" />
           )}
         </div>
+
+        {/* Auto-Rotation Direction Arrow at 12h (top apex of avatar circle, distinct cyan/fuchsia vs traffic light) */}
+        {autoRotationHint && !hasRedCard && !isUncalledPlayer && (
+          <div
+            data-testid={`auto-arrow-${player.id}`}
+            data-auto-dir={autoRotationHint.direction}
+            title={
+              autoRotationHint.direction === 'IN'
+                ? `Próximo cambio (${autoRotationHint.timeFormatted}): Entra a pista`
+                : `Próximo cambio (${autoRotationHint.timeFormatted}): Sale al banquillo`
+            }
+            className={cn(
+              'absolute -top-3 left-1/2 -translate-x-1/2 z-40 pointer-events-none w-5 h-5 sm:w-6 sm:h-6 rounded-full flex items-center justify-center border-2 border-zinc-950 shadow-xl transition-transform',
+              autoRotationHint.direction === 'IN'
+                ? 'bg-cyan-400 text-zinc-950 ring-2 ring-cyan-300/75 shadow-[0_0_12px_rgba(34,211,238,0.9)]'
+                : 'bg-fuchsia-500 text-white ring-2 ring-fuchsia-300/75 shadow-[0_0_12px_rgba(217,70,239,0.9)]',
+              autoRotationHint.isImminent && 'animate-bounce'
+            )}
+          >
+            {autoRotationHint.direction === 'IN' ? (
+              <ArrowUp className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[3]" />
+            ) : (
+              <ArrowDown className="w-3 h-3 sm:w-3.5 sm:h-3.5 stroke-[3]" />
+            )}
+          </div>
+        )}
 
         {/* Proposed Bench Player Highlight: Animated Emerald Ring & Halo (No Heart Badge) */}
         {!disableStatusTrafficLight && isFairPlayCandidate && (
@@ -1065,34 +979,48 @@ export interface PitchAnchorPoint {
   isGk?: boolean;
 }
 
-export const PITCH_ANCHOR_POINTS: PitchAnchorPoint[] = [
-  // 3 rows of outfield players, wing players aligned with central players, GK at bottom (Total 4 in central column counting GK)
-  { id: '0-0', col: 0, row: 0, x: 12, y: 8, label: '1.1', desc: 'Ala Izq Sup' },
-  { id: '1-0', col: 1, row: 0, x: 50, y: 8, label: '2.1', desc: 'Pívot' },
-  { id: '2-0', col: 2, row: 0, x: 88, y: 8, label: '3.1', desc: 'Ala Der Sup' },
+export const PITCH_ANCHOR_POINTS: PitchAnchorPoint[] = VISTA_C_GRID_ANCHORS.map(anchor => ({
+  id: anchor.id,
+  col: anchor.col,
+  row: anchor.row,
+  x: anchor.x,
+  y: anchor.y,
+  label: anchor.isGk ? 'POR' : `${anchor.col + 1}.${anchor.row + 1}`,
+  desc: anchor.isGk ? 'Portero' : `${anchor.label} (${anchor.col + 1}.${anchor.row + 1})`,
+  isGk: anchor.isGk,
+}));
 
-  { id: '0-1', col: 0, row: 1, x: 12, y: 35, label: '1.2', desc: 'Medio Izq' },
-  { id: '1-1', col: 1, row: 1, x: 50, y: 35, label: '2.2', desc: 'Centro' },
-  { id: '2-1', col: 2, row: 1, x: 88, y: 35, label: '3.2', desc: 'Medio Der' },
-
-  { id: '0-2', col: 0, row: 2, x: 12, y: 62, label: '1.3', desc: 'Cierre Izq' },
-  { id: '1-2', col: 1, row: 2, x: 50, y: 62, label: '2.3', desc: 'Cierre' },
-  { id: '2-2', col: 2, row: 2, x: 88, y: 62, label: '3.3', desc: 'Cierre Der' },
-
-  // Bottom goalkeeper anchor point (4th position in central column)
-  { id: 'GK', col: 1, row: 3, x: 50, y: 92, label: '2.4', desc: 'Portero', isGk: true },
-];
+export const PITCH_FULL_ANCHOR_POINTS: PitchAnchorPoint[] = VISTA_C_FULL_GRID_ANCHORS.map(anchor => ({
+  id: anchor.id,
+  col: anchor.col,
+  row: anchor.row,
+  x: anchor.x,
+  y: anchor.y,
+  label: anchor.isGk ? 'POR' : `${anchor.col + 1}.${anchor.row + 1}`,
+  desc: anchor.isGk ? 'Portero' : `${anchor.label} (${anchor.col + 1}.${anchor.row + 1})`,
+  isGk: anchor.isGk,
+}));
 
 export const getAnchorForTacticsPos = (
-  pos: { id?: string; x: number; y: number; label?: string },
-  usedAnchorIds: Set<string> = new Set()
+  pos: { id?: string; x: number; y: number; label?: string } | null | undefined,
+  usedAnchorIds: Set<string> = new Set(),
+  pitchView: PitchViewMode = 'half'
 ): string => {
-  if (pos.label === 'GK' || pos.y >= 75) {
+  const anchors = pitchView === 'full' ? PITCH_FULL_ANCHOR_POINTS : PITCH_ANCHOR_POINTS;
+  if (!pos || typeof pos !== 'object' || !Number.isFinite(Number(pos.x)) || !Number.isFinite(Number(pos.y))) {
+    const free = anchors.find(a => !usedAnchorIds.has(a.id));
+    return free ? free.id : 'GK';
+  }
+  const preferredSlot = getVistaCSlotFromTacticPos(pos, pitchView);
+  if (!usedAnchorIds.has(preferredSlot) && anchors.some(a => a.id === preferredSlot)) {
+    return preferredSlot;
+  }
+  if (isGkTacticPos(pos, pitchView)) {
     if (!usedAnchorIds.has('GK')) return 'GK';
   }
   let bestAnchor = 'GK';
   let bestDist = Infinity;
-  for (const anchor of PITCH_ANCHOR_POINTS) {
+  for (const anchor of anchors) {
     if (usedAnchorIds.has(anchor.id)) continue;
     const dist = Math.hypot(anchor.x - pos.x, anchor.y - pos.y);
     if (dist < bestDist) {
@@ -1135,7 +1063,237 @@ interface FutsalPitchProps {
   effectiveCaptainId?: string | null;
   matchPlayerNumbers?: Record<string, number>;
   matchId?: string;
+  autoRotationHints?: Record<string, AutoRotationHint>;
+  matchAvatarDisplayMode?: 'firstName' | 'firstSurname' | 'fullName' | 'alias';
+  tacticsPitchView?: 'half' | 'full';
+  isTimerRunning?: boolean;
+  showLivePassingBall?: boolean;
 }
+
+export interface PassingPlayerNode {
+  id: string;
+  x: number;
+  y: number;
+  isGk?: boolean;
+}
+
+interface ActivePassState {
+  passId: number;
+  from: { x: number; y: number };
+  to: { x: number; y: number };
+  fromId: string;
+  toId: string;
+  spinDeg: number;
+  durationSec: number;
+}
+
+export const PitchPassingAnimation: React.FC<{
+  activePlayers: PassingPlayerNode[];
+  isTimerRunning?: boolean;
+  pitchRotation?: number;
+  swappedSides?: boolean;
+}> = ({ activePlayers, isTimerRunning = false, pitchRotation = 0, swappedSides = false }) => {
+  const [passState, setPassState] = useState<ActivePassState | null>(null);
+  const playersRef = useRef<PassingPlayerNode[]>(activePlayers);
+  const transformRef = useRef({ pitchRotation, swappedSides });
+  const currentHolderIdRef = useRef<string | null>(null);
+  const lastHolderCoordsRef = useRef<{ x: number; y: number } | null>(null);
+  const remainingCycleIdsRef = useRef<Set<string>>(new Set());
+  const passCounterRef = useRef<number>(0);
+
+  playersRef.current = activePlayers;
+  transformRef.current = { pitchRotation, swappedSides };
+
+  const transformCoords = (posX: number, posY: number, rot: number, swapped: boolean) => {
+    const baseX = swapped ? 100 - posX : posX;
+    const baseY = swapped ? 100 - posY : posY;
+    switch (rot) {
+      case 90: return { x: 100 - baseY, y: baseX };
+      case 180: return { x: 100 - baseX, y: 100 - baseY };
+      case 270: return { x: baseY, y: 100 - baseX };
+      case 0:
+      default: return { x: baseX, y: baseY };
+    }
+  };
+
+  useEffect(() => {
+    if (!isTimerRunning) {
+      setPassState(null);
+      currentHolderIdRef.current = null;
+      lastHolderCoordsRef.current = null;
+      remainingCycleIdsRef.current.clear();
+      return;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let isMounted = true;
+
+    const pickNextPass = () => {
+      if (!isMounted) return;
+      const list = playersRef.current;
+
+      if (!list || list.length < 2) {
+        setPassState(null);
+        timer = setTimeout(pickNextPass, 900);
+        return;
+      }
+
+      // Resolve current ball holder (continuity: always pass FROM whoever just received it)
+      let fromPlayer = currentHolderIdRef.current
+        ? list.find((p) => p.id === currentHolderIdRef.current)
+        : undefined;
+
+      if (!fromPlayer) {
+        if (lastHolderCoordsRef.current) {
+          // If the previous holder was substituted off, hand off to the closest player (incoming sub)
+          const last = lastHolderCoordsRef.current;
+          fromPlayer = list.reduce((best, candidate) => {
+            const dBest = Math.hypot(best.x - last.x, best.y - last.y);
+            const dCand = Math.hypot(candidate.x - last.x, candidate.y - last.y);
+            return dCand < dBest ? candidate : best;
+          }, list[0]);
+        } else {
+          // Start buildup naturally from the goalkeeper when available, otherwise first player
+          fromPlayer = list.find((p) => p.isGk) || list[0];
+        }
+      }
+
+      // Keep rotation pool synced with active players on court (outfield + goalkeeper)
+      const activeIds = new Set(list.map((p) => p.id));
+      for (const id of Array.from(remainingCycleIdsRef.current)) {
+        if (!activeIds.has(id) || id === fromPlayer.id) {
+          remainingCycleIdsRef.current.delete(id);
+        }
+      }
+
+      // When every player (including GK) has been visited in this cycle, refill for a new rotation
+      if (remainingCycleIdsRef.current.size === 0) {
+        list.forEach((p) => {
+          if (p.id !== fromPlayer!.id) {
+            remainingCycleIdsRef.current.add(p.id);
+          }
+        });
+      }
+
+      const candidateReceivers = list.filter((p) => remainingCycleIdsRef.current.has(p.id));
+      const pool = candidateReceivers.length > 0
+        ? candidateReceivers
+        : list.filter((p) => p.id !== fromPlayer!.id);
+
+      if (pool.length === 0) {
+        timer = setTimeout(pickNextPass, 1200);
+        return;
+      }
+
+      // Pick next receiver from unvisited rotation pool (guarantees GK & every outfield player rotate)
+      const toPlayer = pool[Math.floor(Math.random() * pool.length)];
+      remainingCycleIdsRef.current.delete(toPlayer.id);
+
+      currentHolderIdRef.current = toPlayer.id;
+      lastHolderCoordsRef.current = { x: toPlayer.x, y: toPlayer.y };
+
+      const { pitchRotation: rot, swappedSides: swapped } = transformRef.current;
+      const from = transformCoords(fromPlayer.x, fromPlayer.y, rot, swapped);
+      const to = transformCoords(toPlayer.x, toPlayer.y, rot, swapped);
+
+      const dist = Math.hypot(to.x - from.x, to.y - from.y);
+      const durationSec = Math.min(1.15, Math.max(0.65, 0.55 + dist * 0.0075));
+      const directionSign = to.x >= from.x ? 1 : -1;
+      const spinDeg = directionSign * Math.round(360 + dist * 4.5);
+
+      passCounterRef.current += 1;
+      setPassState({
+        passId: passCounterRef.current,
+        from,
+        to,
+        fromId: fromPlayer.id,
+        toId: toPlayer.id,
+        spinDeg,
+        durationSec,
+      });
+
+      // Brief control pause at receiver before launching the next pass
+      const nextDelayMs = Math.round(durationSec * 1000) + 750;
+      timer = setTimeout(pickNextPass, nextDelayMs);
+    };
+
+    // Short initial delay so pitch coordinates settle smoothly
+    timer = setTimeout(pickNextPass, 250);
+
+    return () => {
+      isMounted = false;
+      if (timer) clearTimeout(timer);
+    };
+  }, [isTimerRunning]);
+
+  if (!isTimerRunning || !passState) return null;
+
+  return (
+    <div className="absolute inset-0 pointer-events-none z-30 overflow-hidden">
+      {/* Passing trajectory line */}
+      <svg className="absolute inset-0 w-full h-full" xmlns="http://www.w3.org/2000/svg">
+        <motion.line
+          key={`line-${passState.passId}`}
+          initial={{ pathLength: 0, opacity: 0.7 }}
+          animate={{ pathLength: [0, 1, 1], opacity: [0.65, 0.55, 0] }}
+          transition={{ duration: passState.durationSec + 0.55, times: [0, 0.65, 1], ease: "easeOut" }}
+          x1={`${passState.from.x}%`}
+          y1={`${passState.from.y}%`}
+          x2={`${passState.to.x}%`}
+          y2={`${passState.to.y}%`}
+          stroke="#34d399"
+          strokeWidth="2.2"
+          strokeDasharray="5 5"
+          strokeLinecap="round"
+        />
+      </svg>
+
+      {/* Subtle reception ring pulse when ball arrives at receiver */}
+      <motion.div
+        key={`recv-${passState.passId}`}
+        initial={{ left: `${passState.to.x}%`, top: `${passState.to.y}%`, scale: 0.4, opacity: 0 }}
+        animate={{ scale: [0.4, 1.45, 1.75], opacity: [0, 0.65, 0] }}
+        transition={{
+          delay: Math.max(0.1, passState.durationSec - 0.08),
+          duration: 0.55,
+          ease: "easeOut",
+        }}
+        className="absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full border-2 border-emerald-400/80"
+      />
+
+      {/* Classic Soccer Ball rolling smoothly from current holder to next receiver */}
+      <motion.div
+        key={`ball-${passState.passId}`}
+        initial={{
+          left: `${passState.from.x}%`,
+          top: `${passState.from.y}%`,
+          scale: 0.9,
+          opacity: 0.95,
+        }}
+        animate={{
+          left: `${passState.to.x}%`,
+          top: `${passState.to.y}%`,
+          scale: [0.9, 1.15, 0.95],
+          opacity: 1,
+        }}
+        transition={{
+          duration: passState.durationSec,
+          ease: [0.22, 1, 0.36, 1],
+        }}
+        className="absolute -translate-x-1/2 -translate-y-1/2 flex items-center justify-center filter drop-shadow-[0_4px_8px_rgba(0,0,0,0.75)]"
+      >
+        <motion.div
+          initial={{ rotate: 0 }}
+          animate={{ rotate: passState.spinDeg }}
+          transition={{ duration: passState.durationSec, ease: [0.22, 1, 0.36, 1] }}
+          className="w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-white flex items-center justify-center shadow-md ring-1 ring-black/40"
+        >
+          <SoccerBallIcon size={20} variant="classic" className="w-full h-full" />
+        </motion.div>
+      </motion.div>
+    </div>
+  );
+};
 
 const FutsalPitchComponent: React.FC<FutsalPitchProps> = ({ 
   homePlayers, 
@@ -1166,7 +1324,12 @@ const FutsalPitchComponent: React.FC<FutsalPitchProps> = ({
   viewingTeamId,
   effectiveCaptainId,
   matchPlayerNumbers,
-  matchId
+  matchId,
+  autoRotationHints,
+  matchAvatarDisplayMode,
+  tacticsPitchView,
+  isTimerRunning = false,
+  showLivePassingBall = true,
 }) => {
   const { t } = useTranslation();
   const isPending = (playerId: string) => pendingSubstitutions.some(s => s.playerOutId === playerId || s.playerInId === playerId);
@@ -1195,19 +1358,38 @@ const FutsalPitchComponent: React.FC<FutsalPitchProps> = ({
 
   const defaultTactics = STANDARD_FORMATIONS[0].positions;
 
-  // Detect and migrate older/buggy default formations where players overlapped
-  const isBuggyOrClusteredTactics = (t?: { id: string; x: number; y: number; label: string }[]) => {
-    if (!t || t.length < 5) return false;
+  // Detect and migrate older/buggy/malformed default formations
+  const isBuggyOrClusteredTactics = (t?: unknown) => {
+    if (!Array.isArray(t) || t.length < 5) return true;
+    if (t.some(p => !p || typeof p !== 'object' || !Number.isFinite(Number((p as any).x)) || !Number.isFinite(Number((p as any).y)))) {
+      return true;
+    }
+    const list = t as { id: string; x: number; y: number; label: string }[];
     // Check old hardcoded default where players were crowded between y:10 and y:40
-    if (t[0]?.y === 40 && t[1]?.y === 30 && t[4]?.y === 10) return true;
+    if (list[0]?.y === 40 && list[1]?.y === 30 && list[4]?.y === 10) return true;
     // Check old Rombo preset where Cierre (y:65) and GK (y:85) overlapped
-    if (t[0]?.y === 85 && t[1]?.y === 65 && t[4]?.y === 25) return true;
+    if (list[0]?.y === 85 && list[1]?.y === 65 && list[4]?.y === 25) return true;
     return false;
   };
 
-  const tactics = teamTactics && teamTactics.length > 0 && !isBuggyOrClusteredTactics(teamTactics)
-    ? teamTactics 
+  const hasValidTeamTactics = Array.isArray(teamTactics) && teamTactics.length > 0 && !isBuggyOrClusteredTactics(teamTactics);
+  const rawTactics = hasValidTeamTactics
+    ? teamTactics
     : defaultTactics;
+
+  const sourceTacticsPitchView: PitchViewMode = React.useMemo(() => {
+    if (hasValidTeamTactics) {
+      return tacticsPitchView || detectTacticsPitchView(teamTactics);
+    }
+    return 'half';
+  }, [hasValidTeamTactics, teamTactics, tacticsPitchView]);
+
+  const tactics = React.useMemo(
+    () => convertTacticsForPitchView(rawTactics, sourceTacticsPitchView, pitchView),
+    [rawTactics, sourceTacticsPitchView, pitchView]
+  );
+
+  const activeAnchors = pitchView === 'full' ? PITCH_FULL_ANCHOR_POINTS : PITCH_ANCHOR_POINTS;
 
   // Map of playerId -> slotKey
   // Default tactical slots for the 5 on-pitch players
@@ -1217,12 +1399,13 @@ const FutsalPitchComponent: React.FC<FutsalPitchProps> = ({
     homePlayers.forEach((player, index) => {
       if (!player) return;
       const pos = tactics[index];
-      const slot = pos ? getAnchorForTacticsPos(pos, used) : (index === 0 ? 'GK' : `1-${index}`);
+      const fallbackRow = pitchView === 'full' ? index + 3 : index;
+      const slot = pos ? getAnchorForTacticsPos(pos, used, pitchView) : (index === 0 ? 'GK' : `1-${fallbackRow}`);
       used.add(slot);
       slots[player.id] = slot;
     });
     return slots;
-  }, [homePlayers, tactics]);
+  }, [homePlayers, tactics, pitchView]);
 
   // Combined slots: external playerSlots taking precedence over defaultPlayerSlots
   const effectiveSlots = React.useMemo(() => {
@@ -1235,17 +1418,17 @@ const FutsalPitchComponent: React.FC<FutsalPitchProps> = ({
       
       let translatedSlot = rawSlot;
       
-      if (!PITCH_ANCHOR_POINTS.some(a => a.id === translatedSlot) || usedAnchors.has(translatedSlot)) {
+      if (!activeAnchors.some(a => a.id === translatedSlot) || usedAnchors.has(translatedSlot)) {
         // Fallback if slot is invalid or already used
-        const free = PITCH_ANCHOR_POINTS.find(a => !usedAnchors.has(a.id));
-        translatedSlot = free ? free.id : '1-1';
+        const free = activeAnchors.find(a => !usedAnchors.has(a.id));
+        translatedSlot = free ? free.id : (pitchView === 'full' ? '1-4' : '1-1');
       }
       
       usedAnchors.add(translatedSlot);
       combined[player.id] = translatedSlot;
     });
     return combined;
-  }, [homePlayers, playerSlots, defaultPlayerSlots]);
+  }, [homePlayers, playerSlots, defaultPlayerSlots, activeAnchors, pitchView]);
 
   // Slot to Player map
   const slotToPlayerMap = React.useMemo(() => {
@@ -1258,13 +1441,24 @@ const FutsalPitchComponent: React.FC<FutsalPitchProps> = ({
     return map;
   }, [homePlayers, effectiveSlots]);
 
+  const activePitchPlayersForPass = React.useMemo(() => {
+    const list: PassingPlayerNode[] = [];
+    activeAnchors.forEach(anchor => {
+      const occupant = slotToPlayerMap.get(anchor.id);
+      if (occupant) {
+        list.push({ id: occupant.id, x: anchor.x, y: anchor.y, isGk: Boolean(anchor.isGk) });
+      }
+    });
+    return list;
+  }, [activeAnchors, slotToPlayerMap]);
+
   // The active goalkeeper on pitch is the player in the 'GK' slot
   const gkPlayerOnPitch = React.useMemo(() => {
     return slotToPlayerMap.get('GK') || homePlayers.find((p, idx) => {
       const pos = tactics[idx];
-      return pos && (pos.label === 'GK' || pos.y >= 75);
+      return pos && isGkTacticPos(pos, pitchView);
     }) || homePlayers[0] || null;
-  }, [slotToPlayerMap, homePlayers, tactics]);
+  }, [slotToPlayerMap, homePlayers, tactics, pitchView]);
 
   // Exclude whoever is currently playing in the goalkeeper position on pitch from team average time and fatigue
   const teamAverageTimePlayed = React.useMemo(() => {
@@ -1320,55 +1514,19 @@ const FutsalPitchComponent: React.FC<FutsalPitchProps> = ({
     }
   };
 
-  const getPitchBg = () => {
-    switch (pitchColor) {
-      case 'green': return 'bg-emerald-700';
-      case 'parquet': return 'bg-[#d97706]';
-      case 'black': return 'bg-zinc-900';
-      case 'blue':
-      default: return 'bg-[#005596]';
-    }
-  };
+  const getPitchBg = () => getVistaCPitchBg(pitchColor);
 
-  const getPitchPattern = () => {
-    if (pitchColor === 'parquet') {
-      return (
-        <div className="absolute inset-0 opacity-20 pointer-events-none" style={{ 
-          backgroundImage: 'repeating-linear-gradient(90deg, transparent, transparent 40px, rgba(0,0,0,0.1) 40px, rgba(0,0,0,0.1) 41px)',
-          backgroundSize: '80px 100%'
-        }} />
-      );
-    }
-    return null;
-  };
-
-  const getSelectionColor = () => {
-    switch (pitchColor) {
-      case 'green': return 'border-emerald-500/30 text-emerald-500/30 bg-emerald-500/5';
-      case 'parquet': return 'border-amber-500/30 text-amber-500/30 bg-amber-500/5';
-      case 'black': return 'border-zinc-500/30 text-zinc-500/30 bg-zinc-500/5';
-      case 'blue':
-      default: return 'border-blue-500/30 text-blue-500/30 bg-blue-500/5';
-    }
-  };
-
-  const getIntersectionColor = () => {
-    switch (pitchColor) {
-      case 'green': return 'bg-emerald-500/40';
-      case 'parquet': return 'bg-amber-500/40';
-      case 'black': return 'bg-zinc-500/40';
-      case 'blue':
-      default: return 'bg-blue-400/40';
-    }
-  };
+  const getPitchPattern = () => getVistaCPitchPattern(pitchColor);
 
   return (
     <div 
+      data-testid={`futsal-pitch-${layout}`}
+      data-pitch-view={pitchView}
       className={cn(
-        "relative w-full max-w-[500px] sm:max-w-[540px] mx-auto rounded-2xl border-4 border-white/20 overflow-hidden shadow-2xl transition-all duration-500",
+        "relative w-full max-w-[500px] sm:max-w-[540px] mx-auto rounded-2xl border-2 border-white/20 overflow-hidden shadow-2xl transition-all duration-500",
         pitchView === 'full' 
-          ? (isHorizontalFull ? "aspect-[3/2]" : "aspect-[2/3]") 
-          : "aspect-square",
+          ? (isHorizontalFull ? "aspect-[880/500]" : "aspect-[500/880]") 
+          : "aspect-[500/440]",
         getPitchBg()
       )}
       onDragOver={(e) => e.preventDefault()}
@@ -1381,204 +1539,126 @@ const FutsalPitchComponent: React.FC<FutsalPitchProps> = ({
       }}
     >
       {getPitchPattern()}
-      
-      {/* Rotated Pitch Markings */}
-      {isHorizontalFull ? (
+
+      {/* Unified Vista C Markings (Half 500x440, Full Vertical 500x880, Full Horizontal 880x500) */}
+      {pitchView === 'half' ? (
+        <div
+          className="absolute inset-0 pointer-events-none transition-transform duration-500"
+          style={{
+            transform: pitchRotation ? `rotate(${pitchRotation}deg)` : 'none',
+          }}
+        >
+          <FutsalHalfPitchMarkings patternIdSuffix={`pitch-${layout}`} />
+        </div>
+      ) : isHorizontalFull ? (
         <div 
           className="absolute inset-0 pointer-events-none transition-transform duration-500"
           style={{ transform: pitchRotation === 270 ? 'rotate(180deg)' : 'none' }}
         >
-          {/* Pitch Markings (Outer lines) */}
-          <div className="absolute inset-2 border-2 border-white/30" />
-          
-          {/* Left Goal */}
-          <FutsalGoal orientation="left" className="absolute left-2 top-1/2 -translate-y-1/2" />
-
-          {/* Right Goal */}
-          <FutsalGoal orientation="right" className="absolute right-2 top-1/2 -translate-y-1/2" />
-          
-          {/* Center Line */}
-          <div className="absolute top-2 bottom-2 left-1/2 -translate-x-1/2 w-0.5 bg-white/30" />
-          
-          {/* Center Circle */}
-          {(layout === 'default' || layout === 'A') && (
-            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-28 h-28 border-2 border-white/30 rounded-full" />
-          )}
-          
-          {/* Center Mark */}
-          {(layout === 'default' || layout === 'A') && (
-            <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 bg-white/30 rounded-full" />
-          )}
-          
-          {/* Left Penalty Area */}
-          <div className="absolute top-1/2 left-2 -translate-y-1/2 w-20 h-44 border-2 border-white/30 border-l-0 rounded-r-[50px]" />
-          <div className="absolute top-1/2 left-[15%] -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 bg-white/30 rounded-full" />
-          <div className="absolute top-1/2 left-[25%] -translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 bg-white/30 rounded-full" />
-          
-          {/* Right Penalty Area */}
-          <div className="absolute top-1/2 right-2 -translate-y-1/2 w-20 h-44 border-2 border-white/30 border-r-0 rounded-l-[50px]" />
-          <div className="absolute top-1/2 right-[15%] translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 bg-white/30 rounded-full" />
-          <div className="absolute top-1/2 right-[25%] translate-x-1/2 -translate-y-1/2 w-1.5 h-1.5 bg-white/30 rounded-full" />
-          
-          {/* Corner Arcs */}
-          <div className="absolute top-2 left-2 w-4 h-4 border-b-2 border-r-2 border-white/30 rounded-br-full" />
-          <div className="absolute top-2 right-2 w-4 h-4 border-b-2 border-l-2 border-white/30 rounded-bl-full" />
-          <div className="absolute bottom-2 left-2 w-4 h-4 border-t-2 border-r-2 border-white/30 rounded-tr-full" />
-          <div className="absolute bottom-2 right-2 w-4 h-4 border-t-2 border-l-2 border-white/30 rounded-tl-full" />
-          
-          {/* Substitution Zones */}
-          <div className="absolute top-1 left-[37.5%] w-0.5 h-2 bg-white/30" />
-          <div className="absolute top-1 left-[25%] w-0.5 h-2 bg-white/30" />
-          <div className="absolute top-1 right-[37.5%] w-0.5 h-2 bg-white/30" />
-          <div className="absolute top-1 right-[25%] w-0.5 h-2 bg-white/30" />
-          <div className="absolute bottom-1 left-[37.5%] w-0.5 h-2 bg-white/30" />
-          <div className="absolute bottom-1 left-[25%] w-0.5 h-2 bg-white/30" />
-          <div className="absolute bottom-1 right-[37.5%] w-0.5 h-2 bg-white/30" />
-          <div className="absolute bottom-1 right-[25%] w-0.5 h-2 bg-white/30" />
+          <FutsalFullPitchHorizontalMarkings patternIdSuffix={`pitch-full-h-${layout}`} />
         </div>
       ) : (
         <div 
           className="absolute inset-0 pointer-events-none transition-transform duration-500"
           style={{ 
-            transform: pitchView === 'half' 
-              ? `rotate(${(180 + pitchRotation) % 360}deg)` 
-              : `rotate(${pitchRotation}deg)` 
+            transform: pitchRotation ? `rotate(${pitchRotation}deg)` : 'none'
           }}
         >
-          {/* Pitch Markings (Outer lines) */}
-          <div className={cn(
-            "absolute inset-2 border-2 border-white/30",
-            pitchView === 'half' && "border-b-0"
-          )} />
-          
-          {/* Top Goal */}
-          {pitchView === 'full' && (
-            <FutsalGoal orientation="top" className="absolute top-2 left-1/2 -translate-x-1/2" />
-          )}
-
-          {/* Bottom Goal / Half Pitch Goal */}
-          <FutsalGoal 
-            orientation={pitchView === 'half' ? "top" : "bottom"} 
-            className={cn(
-              "absolute left-1/2 -translate-x-1/2",
-              pitchView === 'half' ? "top-2" : "bottom-2"
-            )} 
-          />
-          
-          {/* Center Line */}
-          <div className={cn(
-            "absolute left-2 right-2 h-0.5 bg-white/30",
-            pitchView === 'half' ? "bottom-0" : "top-1/2 -translate-y-1/2"
-          )} />
-          
-          {/* Center Circle */}
-          {(layout === 'default' || layout === 'A') && (
-            <div className={cn(
-              "absolute left-1/2 -translate-x-1/2 border-2 border-white/30",
-              pitchView === 'half' ? "bottom-0 w-32 h-16 border-b-0 rounded-t-full" : "top-1/2 -translate-y-1/2 w-32 h-32 rounded-full"
-            )} />
-          )}
-          
-          {/* Center Mark */}
-          {(layout === 'default' || layout === 'A') && (
-            <div className={cn(
-              "absolute left-1/2 -translate-x-1/2 w-1.5 h-1.5 bg-white/30 rounded-full",
-              pitchView === 'half' ? "bottom-0 translate-y-1/2" : "top-1/2 -translate-y-1/2"
-            )} />
-          )}
-          
-          {/* Penalty Area (Top) */}
-          {pitchView === 'full' && (
-            <>
-              <div className="absolute top-2 left-1/2 -translate-x-1/2 w-48 h-24 border-2 border-white/30 border-t-0 rounded-b-[60px]" />
-              {/* Penalty Mark (6m) */}
-              <div className="absolute top-[15%] left-1/2 -translate-x-1/2 w-1.5 h-1.5 bg-white/30 rounded-full" />
-              {/* Second Penalty Mark (10m) */}
-              <div className="absolute top-[25%] left-1/2 -translate-x-1/2 w-1.5 h-1.5 bg-white/30 rounded-full" />
-              
-              {/* Corner Arcs */}
-              <div className="absolute top-2 left-2 w-4 h-4 border-b-2 border-r-2 border-white/30 rounded-br-full" />
-              <div className="absolute top-2 right-2 w-4 h-4 border-b-2 border-l-2 border-white/30 rounded-bl-full" />
-              
-              {/* Substitution Zones */}
-              <div className="absolute top-[37.5%] left-1 w-2 h-0.5 bg-white/30" />
-              <div className="absolute top-[25%] left-1 w-2 h-0.5 bg-white/30" />
-              <div className="absolute top-[37.5%] right-1 w-2 h-0.5 bg-white/30" />
-              <div className="absolute top-[25%] right-1 w-2 h-0.5 bg-white/30" />
-            </>
-          )}
-
-          {/* Penalty Area (Bottom) */}
-          <div className={cn(
-            "absolute left-1/2 -translate-x-1/2 w-48 h-24 border-2 border-white/30 rounded-b-[60px]",
-            pitchView === 'half' ? "top-2 border-t-0" : "bottom-2 border-b-0 transform rotate-180"
-          )} />
-          
-          {/* Penalty Mark (6m) Bottom */}
-          <div className={cn(
-            "absolute left-1/2 -translate-x-1/2 w-1.5 h-1.5 bg-white/30 rounded-full",
-            pitchView === 'half' ? "top-[30%]" : "bottom-[15%]"
-          )} />
-          
-          {/* Second Penalty Mark (10m) Bottom */}
-          <div className={cn(
-            "absolute left-1/2 -translate-x-1/2 w-1.5 h-1.5 bg-white/30 rounded-full",
-            pitchView === 'half' ? "top-[50%]" : "bottom-[25%]"
-          )} />
-          
-          {/* Corner Arcs Bottom */}
-          <div className={cn(
-            "absolute w-4 h-4 border-white/30",
-            pitchView === 'half' ? "top-2 left-2 border-b-2 border-r-2 rounded-br-full" : "bottom-2 left-2 border-t-2 border-r-2 rounded-tr-full"
-          )} />
-          <div className={cn(
-            "absolute w-4 h-4 border-white/30",
-            pitchView === 'half' ? "top-2 right-2 border-b-2 border-l-2 rounded-bl-full" : "bottom-2 right-2 border-t-2 border-l-2 rounded-tl-full"
-          )} />
-          
-          {/* Substitution Zones Bottom */}
-          <div className={cn(
-            "absolute left-1 w-2 h-0.5 bg-white/30",
-            pitchView === 'half' ? "bottom-[25%]" : "bottom-[37.5%]"
-          )} />
-          <div className={cn(
-            "absolute left-1 w-2 h-0.5 bg-white/30",
-            pitchView === 'half' ? "bottom-[50%]" : "bottom-[25%]"
-          )} />
-          <div className={cn(
-            "absolute right-1 w-2 h-0.5 bg-white/30",
-            pitchView === 'half' ? "bottom-[25%]" : "bottom-[37.5%]"
-          )} />
-          <div className={cn(
-            "absolute right-1 w-2 h-0.5 bg-white/30",
-            pitchView === 'half' ? "bottom-[50%]" : "bottom-[25%]"
-          )} />
+          <FutsalFullPitchMarkings patternIdSuffix={`pitch-full-${layout}`} />
         </div>
       )}
 
-      {/* Court Area: Tactical Grid & Anchor Points & On-Pitch Players */}
-      <div className="absolute inset-6 sm:inset-7">
+      {/* Court Area: Exact Vista C 5x4 (Half) or 5x6+GK (Full) Grid & Anchor Points & On-Pitch Players */}
+      <div className={cn(
+        "absolute inset-0",
+        isHorizontalFull ? "py-0.5 sm:py-1.5 px-0" : "px-0.5 sm:px-1.5 pt-0.5 sm:pt-1.5 pb-0"
+      )}>
         <div className="relative h-full w-full">
-          {/* Tactical Grid Background (Visual Aid 3x3) */}
-          <div 
-            className="absolute inset-x-0 top-0 bottom-12 grid grid-cols-3 grid-rows-3 pointer-events-none opacity-25 transition-transform duration-500 rounded-lg overflow-hidden"
-            style={{ transform: pitchView === 'half' ? `rotate(${pitchRotation}deg)` : (pitchRotation === 180 ? 'rotate(180deg)' : 'none') }}
-          >
-            {Array.from({ length: 9 }).map((_, i) => (
-              <div key={i} className="border border-white/15 border-dashed flex items-center justify-center relative">
-                {/* Cell Center Dot */}
-                <div className="w-1.5 h-1.5 rounded-full bg-white/40" />
-                
-                {/* Intersection Dots */}
-                {i % 3 < 2 && i < 6 && (
-                  <div className={cn("absolute -right-1 -bottom-1 w-2 h-2 rounded-full z-0", getIntersectionColor())} />
-                )}
-              </div>
-            ))}
-          </div>
+          {/* Live Ball Passing Simulation Animation (aligned 1:1 with player coordinates) */}
+          <PitchPassingAnimation
+            activePlayers={activePitchPlayersForPass}
+            isTimerRunning={Boolean(isTimerRunning && showLivePassingBall)}
+            pitchRotation={pitchRotation}
+            swappedSides={swappedSides}
+          />
+          {/* Tactical Grid Background */}
+          {pitchView === 'half' ? (
+            <div
+              className="absolute inset-0 grid grid-cols-5 grid-rows-[1fr_1fr_1fr_1.4fr] gap-0.5 sm:gap-1 pointer-events-none opacity-25 transition-transform duration-500"
+              style={{ transform: pitchRotation ? `rotate(${pitchRotation}deg)` : 'none' }}
+            >
+              {Array.from({ length: 20 }).map((_, i) => {
+                const rowIdx = Math.floor(i / 5);
+                const colIdx = i % 5;
+                const isGkCell = rowIdx === 3 && colIdx === 2;
+                const isOutfieldCell = rowIdx < 3;
+                const showCell = isOutfieldCell || isGkCell;
+                return (
+                  <div
+                    key={i}
+                    className={cn(
+                      "rounded-lg flex items-center justify-center relative",
+                      showCell ? "border border-white/20 border-dashed" : "border-none"
+                    )}
+                  >
+                    {showCell && <div className="w-1 h-1 rounded-full bg-white/35" />}
+                  </div>
+                );
+              })}
+            </div>
+          ) : isHorizontalFull ? (
+            <div
+              className="absolute inset-0 grid grid-cols-[1.4fr_1fr_1fr_1fr_1fr_1fr_1fr_1.4fr] grid-rows-5 gap-0.5 sm:gap-1 pointer-events-none opacity-25 transition-transform duration-500"
+              style={{ transform: pitchRotation === 270 ? 'rotate(180deg)' : 'none' }}
+            >
+              {Array.from({ length: 40 }).map((_, i) => {
+                const rowIdx = Math.floor(i / 8);
+                const colIdx = i % 8;
+                const isOwnGkCell = colIdx === 0 && rowIdx === 2;
+                const isOutfieldCell = colIdx >= 1 && colIdx <= 6;
+                const showCell = isOutfieldCell || isOwnGkCell;
+                return (
+                  <div
+                    key={i}
+                    className={cn(
+                      "rounded-lg flex items-center justify-center relative",
+                      showCell ? "border border-white/20 border-dashed" : "border-none"
+                    )}
+                  >
+                    {showCell && <div className="w-1 h-1 rounded-full bg-white/35" />}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div
+              className="absolute inset-0 grid grid-cols-5 grid-rows-[1.4fr_1fr_1fr_1fr_1fr_1fr_1fr_1.4fr] gap-0.5 sm:gap-1 pointer-events-none opacity-25 transition-transform duration-500"
+              style={{ transform: pitchRotation ? `rotate(${pitchRotation}deg)` : 'none' }}
+            >
+              {Array.from({ length: 40 }).map((_, i) => {
+                const rowIdx = Math.floor(i / 5);
+                const colIdx = i % 5;
+                // Row 0 = opponent goal (NO opponent GK position), Rows 1..6 = outfield (0..5), Row 7 col 2 = own GK
+                const isOwnGkCell = rowIdx === 7 && colIdx === 2;
+                const isOutfieldCell = rowIdx >= 1 && rowIdx <= 6;
+                const showCell = isOutfieldCell || isOwnGkCell;
+                return (
+                  <div
+                    key={i}
+                    className={cn(
+                      "rounded-lg flex items-center justify-center relative",
+                      showCell ? "border border-white/20 border-dashed" : "border-none"
+                    )}
+                  >
+                    {showCell && <div className="w-1 h-1 rounded-full bg-white/35" />}
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
-          {/* Unified New Positions (x.x circles) and Players on Pitch */}
-          {PITCH_ANCHOR_POINTS.map(anchor => {
+          {/* Unified Positions and Players on Pitch */}
+          {activeAnchors.map(anchor => {
             const occupant = slotToPlayerMap.get(anchor.id);
             const coords = getTransformedCoords(anchor.x, anchor.y);
             const isTarget = !!selectedPlayerId;
@@ -1591,10 +1671,11 @@ const FutsalPitchComponent: React.FC<FutsalPitchProps> = ({
                   id={`anchor-${anchor.id}`}
                   data-anchor-id={anchor.id}
                   className={cn(
-                    "absolute w-[68px] h-[68px] -translate-x-1/2 -translate-y-1/2 flex items-center justify-center rounded-full transition-all duration-200 z-10 select-none",
+                    "absolute -translate-x-1/2 -translate-y-1/2 flex items-center justify-center rounded-full transition-all duration-200 z-10 select-none",
+                    pitchView === 'full' ? "w-10 h-10 sm:w-12 sm:h-12" : "w-11 h-11 sm:w-14 sm:h-14",
                     isTarget
                       ? "border-2 border-dashed border-emerald-400 bg-emerald-500/15 hover:bg-emerald-500/30 hover:border-emerald-300 hover:scale-110 cursor-pointer shadow-lg shadow-emerald-500/20 animate-pulse"
-                      : "border-2 border-dashed border-white/25 bg-white/5 hover:bg-white/10 hover:border-white/50 opacity-70 hover:opacity-100 cursor-pointer"
+                      : "border border-dashed border-white/20 bg-white/5 hover:bg-white/10 hover:border-white/50 opacity-60 hover:opacity-100 cursor-pointer"
                   )}
                   style={{ left: `${coords.x}%`, top: `${coords.y}%` }}
                   onClick={() => {
@@ -1621,14 +1702,11 @@ const FutsalPitchComponent: React.FC<FutsalPitchProps> = ({
                 >
                   <div className="flex flex-col items-center justify-center text-center">
                     <span className={cn(
-                      "text-[10px] font-black uppercase tracking-wider",
-                      isTarget ? "text-emerald-300 font-extrabold scale-110" : "text-white/70"
+                      "text-[8px] sm:text-[9px] font-black uppercase tracking-wider",
+                      isTarget ? "text-emerald-300 font-extrabold scale-110" : "text-white/60"
                     )}>
-                      {anchor.label}
+                      {isGk ? 'POR' : anchor.label}
                     </span>
-                    {isGk && (
-                      <span className={cn("text-[8px] font-bold -mt-0.5", isTarget ? "text-emerald-400" : "text-white/60")}>POR</span>
-                    )}
                   </div>
                 </div>
               );
@@ -1637,8 +1715,9 @@ const FutsalPitchComponent: React.FC<FutsalPitchProps> = ({
             return (
               <div 
                 key={occupant.id}
+                data-pitch-slot={anchor.id}
                 className={cn(
-                  "absolute w-[70px] h-[70px] -translate-x-1/2 -translate-y-1/2 flex items-center justify-center rounded-full transition-all duration-300 z-20",
+                  "absolute -translate-x-1/2 -translate-y-1/2 flex items-center justify-center rounded-full transition-all duration-300 z-20",
                   "hover:scale-105"
                 )}
                 style={{ 
@@ -1682,6 +1761,7 @@ const FutsalPitchComponent: React.FC<FutsalPitchProps> = ({
                     onLongPress={handleQuickSubLongPress}
                     avatarSettings={avatarSettings}
                     teamAvatarDisplayMode={teams.find(t => t.id === occupant.teamId)?.avatarDisplayMode}
+                    matchAvatarDisplayMode={matchAvatarDisplayMode}
                     currentMatchTime={currentMatchTime}
                     teamAverageTimePlayed={teamAverageTimePlayed}
                     isGkPosition={isGk}
@@ -1689,6 +1769,7 @@ const FutsalPitchComponent: React.FC<FutsalPitchProps> = ({
                     isCaptain={effectiveCaptainId !== undefined ? occupant.id === effectiveCaptainId : occupant.isCaptain}
                     matchPlayerNumber={matchPlayerNumbers?.[occupant.id]}
                     matchId={matchId}
+                    autoRotationHint={autoRotationHints?.[occupant.id] || null}
                   />
                 </AnimatePresence>
               </div>

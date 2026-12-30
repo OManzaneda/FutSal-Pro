@@ -2,7 +2,6 @@ import React from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Cloud, CloudUpload, CloudDownload, GitMerge, Clock, ShieldCheck, CheckCircle2, AlertTriangle, Monitor, Calendar, Users, Trophy } from 'lucide-react';
 import { cn } from '../lib/utils';
-import { isDevEnvironment } from '../lib/environment';
 
 export interface SyncSourceSummary {
   date: string | null;
@@ -54,7 +53,6 @@ export const DriveSyncDecisionModal: React.FC<DriveSyncDecisionModalProps> = ({
   const remoteTime = remoteSummary.date ? new Date(remoteSummary.date).getTime() : 0;
   const isLocalNewer = localTime > remoteTime;
   const isRemoteNewer = remoteTime > localTime;
-  const isDev = isDevEnvironment();
 
   return (
     <AnimatePresence>
@@ -246,15 +244,10 @@ export const DriveSyncDecisionModal: React.FC<DriveSyncDecisionModalProps> = ({
                 <button
                   type="button"
                   onClick={() => onSelectAction('upload')}
-                  disabled={isProcessing || isDev}
-                  className={cn(
-                    "mt-6 w-full py-3 px-4 rounded-xl font-black text-xs uppercase tracking-wider transition-all shadow-lg",
-                    isDev
-                      ? "bg-zinc-800 text-zinc-500 cursor-not-allowed border border-white/5"
-                      : "bg-blue-600 hover:bg-blue-500 text-white cursor-pointer shadow-blue-900/30 active:scale-95 disabled:opacity-50"
-                  )}
+                  disabled={isProcessing}
+                  className="mt-6 w-full py-3 px-4 rounded-xl font-black text-xs uppercase tracking-wider transition-all shadow-lg bg-blue-600 hover:bg-blue-500 text-white cursor-pointer shadow-blue-900/30 active:scale-95 disabled:opacity-50"
                 >
-                  {isDev ? 'Desactivado en Desarrollo' : (isProcessing ? 'Procesando...' : 'Subir a Drive')}
+                  {isProcessing ? 'Procesando...' : 'Subir a Drive'}
                 </button>
               </div>
 
@@ -298,7 +291,7 @@ export const DriveSyncDecisionModal: React.FC<DriveSyncDecisionModalProps> = ({
                     Combina ambas sin pérdidas
                   </p>
                   <p className="text-xs text-zinc-400 leading-relaxed">
-                    Une partidos y competiciones de ambos lados. Unifica automáticamente jugadores que coincidan en <strong className="text-zinc-200">Nombre, Apellidos, Equipo y Temporada</strong> para no crear duplicados.{isDev ? ' (En modo desarrollo solo se aplica en local sin modificar Drive).' : ''}
+                    Une partidos y competiciones de ambos lados. Unifica automáticamente jugadores que coincidan en <strong className="text-zinc-200">Nombre, Apellidos, Equipo y Temporada</strong> para no crear duplicados.
                   </p>
                 </div>
 
@@ -308,7 +301,7 @@ export const DriveSyncDecisionModal: React.FC<DriveSyncDecisionModalProps> = ({
                   disabled={isProcessing}
                   className="mt-6 w-full py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-black text-xs uppercase tracking-wider transition-all cursor-pointer shadow-lg shadow-amber-950/30 active:scale-95 disabled:opacity-50"
                 >
-                  {isProcessing ? 'Procesando...' : (isDev ? 'Fusionar en Local (Dev)' : 'Fusionar Datos')}
+                  {isProcessing ? 'Procesando...' : 'Fusionar Datos'}
                 </button>
               </div>
             </div>

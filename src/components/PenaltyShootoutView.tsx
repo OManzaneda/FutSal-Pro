@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Target, Check, X, Undo2, Flag, Trophy, Shield, ArrowLeft, UserPlus, Sparkles, Users, User } from 'lucide-react';
 import { Match, Team, Player, PenaltyKick, PenaltyShootoutState } from '../types';
 import { cn } from '../lib/utils';
+import { getMatchUncalledPlayerIds, getMatchPlayerNumber } from '../lib/matchUtils';
 
 interface PenaltyShootoutViewProps {
   match: Match;
@@ -44,8 +45,28 @@ export const PenaltyShootoutView: React.FC<PenaltyShootoutViewProps> = ({
   const maxKicksTaken = Math.max(kicksA.length, kicksB.length);
   const totalCircles = Math.max(5, maxKicksTaken + (kicksA.length !== kicksB.length ? 0 : 1));
 
-  const teamAPlayers = players.filter(p => p.teamId === match.teamAId);
-  const teamBPlayers = players.filter(p => p.teamId === match.teamBId);
+  const removedIds = getMatchUncalledPlayerIds(match, players, [teamA, teamB].filter((x): x is Team => Boolean(x)));
+  const redCardedIds = new Set(
+    (match.events || []).filter(e => e.type === 'RED_CARD' && e.playerId).map(e => e.playerId!)
+  );
+
+  const filterEligibleForTeam = (tId: string) =>
+    players
+      .filter(p => {
+        if (!p || !tId || p.status === 'dropped') return false;
+        if (removedIds.has(p.id) || redCardedIds.has(p.id)) return false;
+        const isLoanedToOther = Boolean(
+          (p.status === 'loan_season' || p.status === 'loan_temporary') &&
+          p.destinationTeamId &&
+          p.destinationTeamId !== tId
+        );
+        if (isLoanedToOther) return false;
+        return p.teamId === tId || p.destinationTeamId === tId;
+      })
+      .sort((a, b) => (getMatchPlayerNumber(a.id, match, players) ?? a.number ?? 999) - (getMatchPlayerNumber(b.id, match, players) ?? b.number ?? 999));
+
+  const teamAPlayers = filterEligibleForTeam(match.teamAId);
+  const teamBPlayers = filterEligibleForTeam(match.teamBId);
 
   // Check current turn team
   const isTeamATurn = shootout.currentTurnTeamId === match.teamAId;
